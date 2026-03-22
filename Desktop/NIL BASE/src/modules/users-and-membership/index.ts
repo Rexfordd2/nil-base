@@ -1,0 +1,16 @@
+/**
+ * users-and-membership — public module entrypoint.
+ *
+ * Other modules MUST import only from this file.
+ */
+export {
+  upsertUserFromClerk,
+  getMembershipForOrg,
+  setMemberRole,
+  resolveUserByClerkId,
+  resolveUserById,
+  listMembershipsForUser,
+  updateActiveOrganization,
+  syncMembershipFromClerkWebhook,
+  removeMembershipFromClerkWebhook,
+} from "./service";

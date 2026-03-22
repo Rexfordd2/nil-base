@@ -1,0 +1,47 @@
+# ── Dependencies ────────────────────────────────────────────
+node_modules/
+.pnp
+.pnp.js
+
+# ── Next.js build output ─────────────────────────────────────
+.next/
+out/
+build/
+
+# ── Prisma ───────────────────────────────────────────────────
+# Generated client — never commit; regenerated with `npm run db:generate`.
+src/generated/prisma/
+
+# ── Environment ──────────────────────────────────────────────
+# .env.example IS committed; .env.local and all variants are NOT.
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# ── Testing ──────────────────────────────────────────────────
+playwright-report/
+test-results/
+coverage/
+
+# ── OS / Editor ──────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+*.iml
+
+# ── Logs ─────────────────────────────────────────────────────
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ── TypeScript ───────────────────────────────────────────────
+*.tsbuildinfo
+
+# ── Railway / deployment ─────────────────────────────────────
+.railway/
