@@ -28,6 +28,14 @@ import type {
   PacketSummaryJson,
   PacketManifest,
 } from "@/modules/packet-builder";
+import { listPacketExports } from "@/modules/exports";
+import {
+  generatePacketExportAction,
+  generateAuditCsvExportAction,
+} from "@/modules/exports/actions";
+import { listSubmittedEvidenceForDeal } from "@/modules/portal";
+import type { ExportArtifactRecord } from "@/modules/exports";
+import type { PortalTaskSummary } from "@/modules/portal";
 
 // ─── Display helpers ───────────────────────────────────────────────────────────
 
@@ -383,6 +391,106 @@ function DocumentManifestSection({ manifest }: { manifest: PacketManifest }) {
   );
 }
 
+function ExportHistorySection({
+  exports: exportList,
+}: {
+  exports: ExportArtifactRecord[];
+}) {
+  if (exportList.length === 0) {
+    return <p className="text-sm text-gray-500">No exports generated yet.</p>;
+  }
+  return (
+    <div className="rounded-lg border bg-white">
+      <ul className="divide-y divide-gray-100">
+        {exportList.map((ea) => (
+          <li key={ea.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+            <div className="flex items-center gap-3 text-sm">
+              <span className="font-medium text-gray-900">
+                {ea.type === "PACKET_PDF" ? "Packet JSON Export" : ea.type === "AUDIT_CSV" ? "Audit CSV" : "Record CSV"}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-xs font-medium ${
+                  ea.status === "READY"
+                    ? "bg-green-100 text-green-700"
+                    : ea.status === "FAILED"
+                      ? "bg-red-100 text-red-700"
+                      : "bg-yellow-100 text-yellow-700"
+                }`}
+              >
+                {ea.status}
+              </span>
+              {ea.failureReason && (
+                <span className="text-xs text-red-600">{ea.failureReason}</span>
+              )}
+            </div>
+            <div className="flex items-center gap-3 text-xs text-gray-400">
+              {ea.filename && <span>{ea.filename}</span>}
+              <span>{ea.createdAt.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function PortalTasksSection({ tasks }: { tasks: PortalTaskSummary[] }) {
+  if (tasks.length === 0) {
+    return <p className="text-sm text-gray-500">No missing-item tasks have been created yet.</p>;
+  }
+  return (
+    <div className="rounded-lg border bg-white">
+      <ul className="divide-y divide-gray-100">
+        {tasks.map((task) => (
+          <li key={task.id} className="px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm">
+                <span className="font-medium text-gray-900">{task.title}</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-xs font-medium ${
+                    task.status === "COMPLETE"
+                      ? "bg-green-100 text-green-700"
+                      : task.status === "REJECTED"
+                        ? "bg-red-100 text-red-700"
+                        : "bg-yellow-100 text-yellow-700"
+                  }`}
+                >
+                  {task.status}
+                </span>
+                <span className="text-xs text-gray-400">{task.type}</span>
+              </div>
+              {task.dueDate && (
+                <span className="text-xs text-gray-400">
+                  Due {task.dueDate.toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                </span>
+              )}
+            </div>
+            {task.description && (
+              <p className="mt-1 text-xs text-gray-500">{task.description}</p>
+            )}
+            {task.rejectionReason && (
+              <p className="mt-1 text-xs text-red-600">Rejected: {task.rejectionReason}</p>
+            )}
+            {task.submittedDocuments.length > 0 && (
+              <ul className="mt-2 space-y-1">
+                {task.submittedDocuments.map((doc) => (
+                  <li key={doc.id} className="flex items-center gap-2 text-xs text-gray-600">
+                    <span className="rounded bg-gray-100 px-1.5 py-0.5">{doc.mimeType}</span>
+                    <span>{doc.filename}</span>
+                    <span className="text-gray-400">
+                      {doc.createdAt.toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default async function PacketPage({
@@ -406,6 +514,18 @@ export default async function PacketPage({
   ]);
 
   const canGenerate = canPerform(orgCtx.role, "packet:generate");
+  const canExport = canPerform(orgCtx.role, "export:request");
+  const canReviewPortal = canPerform(orgCtx.role, "portal:task:review");
+
+  // Load export history and portal tasks (non-blocking — empty arrays on error)
+  const [packetExports, portalTasks] = await Promise.all([
+    latestPacket
+      ? listPacketExports(orgCtx.orgId, latestPacket.id).catch(() => [])
+      : Promise.resolve([]),
+    canReviewPortal
+      ? listSubmittedEvidenceForDeal(orgCtx.orgId, dealId).catch(() => [])
+      : Promise.resolve([]),
+  ]);
 
   // ── Server actions ──────────────────────────────────────────────────────────
 
@@ -427,6 +547,26 @@ export default async function PacketPage({
     "use server";
     const packetId = formData.get("packetId") as string;
     const result = await markPacketExportedAction(orgCtx.orgId, packetId);
+    if (result.error) throw new Error(result.error);
+    redirect(`/dashboard/athletes/${athleteId}/deals/${dealId}/packet`);
+  }
+
+  async function handleExportPacket(formData: FormData) {
+    "use server";
+    const packetId = formData.get("packetId") as string;
+    const result = await generatePacketExportAction(
+      orgCtx.orgId,
+      packetId,
+      dealId,
+      athleteId,
+    );
+    if (result.error) throw new Error(result.error);
+    redirect(`/dashboard/athletes/${athleteId}/deals/${dealId}/packet`);
+  }
+
+  async function handleExportAuditCsv(_formData: FormData) {
+    "use server";
+    const result = await generateAuditCsvExportAction(orgCtx.orgId, dealId);
     if (result.error) throw new Error(result.error);
     redirect(`/dashboard/athletes/${athleteId}/deals/${dealId}/packet`);
   }
@@ -495,14 +635,35 @@ export default async function PacketPage({
                       Regenerate
                     </button>
                   </form>
-                  {!latestPacket.exportedAt && (
+                  {canExport && (
+                    <>
+                      <form action={handleExportPacket}>
+                        <input type="hidden" name="packetId" value={latestPacket.id} />
+                        <button
+                          type="submit"
+                          className="rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                        >
+                          Export packet
+                        </button>
+                      </form>
+                      <form action={handleExportAuditCsv}>
+                        <button
+                          type="submit"
+                          className="rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                        >
+                          Export audit CSV
+                        </button>
+                      </form>
+                    </>
+                  )}
+                  {!latestPacket.exportedAt && canGenerate && (
                     <form action={handleMarkExported}>
                       <input type="hidden" name="packetId" value={latestPacket.id} />
                       <button
                         type="submit"
-                        className="rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                        className="rounded-md border border-gray-200 px-4 py-2 text-sm font-medium text-gray-500 hover:bg-gray-50"
                       >
-                        Mark exported
+                        Mark exported (legacy)
                       </button>
                     </form>
                   )}
@@ -610,6 +771,26 @@ export default async function PacketPage({
               <p className="text-sm text-gray-500">No manifest data available.</p>
             )}
           </section>
+
+          {/* Export history */}
+          <section>
+            <h2 className="mb-3 text-base font-semibold text-gray-900">Export history</h2>
+            <ExportHistorySection exports={packetExports} />
+          </section>
+
+          {/* Portal tasks / submitted evidence */}
+          {canReviewPortal && (
+            <section>
+              <h2 className="mb-3 text-base font-semibold text-gray-900">
+                Athlete missing-item tasks
+              </h2>
+              <p className="mb-3 text-xs text-gray-500">
+                Tasks created for the athlete and any submitted evidence. Create tasks from
+                checklist blocking items using the API or action button.
+              </p>
+              <PortalTasksSection tasks={portalTasks} />
+            </section>
+          )}
 
           {/* Version history */}
           {allPackets.length > 1 && (

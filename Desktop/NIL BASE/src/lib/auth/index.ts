@@ -22,3 +22,7 @@ export { getCurrentUser } from "./get-current-user";
 export { requireAuthenticatedContext } from "./require-authenticated-context";
 export { requireOrgMembership } from "./require-org-membership";
 export { requireOrgAccess } from "./require-org-access";
+export {
+  requireAthletePortalContext,
+  type AthletePortalContext,
+} from "./require-athlete-portal-context";

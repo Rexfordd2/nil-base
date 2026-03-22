@@ -109,12 +109,40 @@ enum TimelineEventType {
   DEAL_CLOSED
   COMMUNICATION_LOGGED
   NOTE
+  EVIDENCE_SUBMITTED
+  ACTION_APPROVED
+  SUBMISSION_REJECTED
+  EXPORT_GENERATED
 }
 
 enum InvitationStatus {
   PENDING
   ACCEPTED
   REVOKED
+}
+
+enum ExportArtifactStatus {
+  QUEUED
+  PROCESSING
+  READY
+  FAILED
+}
+
+enum ExportArtifactType {
+  PACKET_PDF
+  AUDIT_CSV
+  RECORD_CSV
+}
+
+enum PortalTaskStatus {
+  PENDING
+  COMPLETE
+  REJECTED
+}
+
+enum PortalTaskType {
+  MISSING_EVIDENCE
+  APPROVAL_REQUIRED
 }
 
 /// Advisor-side tenant root synced from Clerk organizations.
@@ -142,6 +170,8 @@ model Organization {
   packets             Packet[]
   timelineEvents      TimelineEvent[]
   auditEvents         AuditEvent[]
+  exportArtifacts     ExportArtifact[]
+  portalTasks         PortalTask[]
 
   @@map("organizations")
 }
@@ -167,10 +197,14 @@ model User {
   assignedDeals          Deal[]                   @relation("DealAssignedReviewer")
   dealRevisions          DealRevision[]           @relation("DealRevisionChangedBy")
   reviewedIssues         RiskIssue[]              @relation("RiskIssueReviewer")
-  uploadedDocuments      Document[]               @relation("DocumentUploadedBy")
-  generatedPackets       Packet[]                 @relation("PacketGeneratedBy")
-  timelineActions        TimelineEvent[]          @relation("TimelineEventActor")
-  auditActions           AuditEvent[]             @relation("AuditEventActor")
+  uploadedDocuments         Document[]               @relation("DocumentUploadedBy")
+  athleteSubmittedDocuments Document[]               @relation("DocumentSubmittedByAthlete")
+  generatedPackets          Packet[]                 @relation("PacketGeneratedBy")
+  timelineActions           TimelineEvent[]          @relation("TimelineEventActor")
+  auditActions              AuditEvent[]             @relation("AuditEventActor")
+  requestedExports          ExportArtifact[]         @relation("ExportArtifactRequestedBy")
+  createdPortalTasks        PortalTask[]             @relation("PortalTaskCreatedBy")
+  linkedAthleteProfile      Athlete?                 @relation("AthletePortalUser")
 
   @@index([email])
   @@index([activeOrganizationId])
@@ -205,10 +239,13 @@ model Athlete {
   position          String?
   eligibilityStatus AthleteEligibilityStatus
   createdById       String                   @db.Uuid
+  /// Optional FK to User — set when the athlete has a portal login account.
+  portalUserId      String?                  @db.Uuid @unique
   createdAt         DateTime                 @default(now())
   updatedAt         DateTime                 @updatedAt
   organization      Organization             @relation(fields: [organizationId], references: [id])
   createdBy         User                     @relation("AthleteCreatedBy", fields: [createdById], references: [id])
+  portalUser        User?                    @relation("AthletePortalUser", fields: [portalUserId], references: [id])
   schoolHistories   SchoolHistory[]
   advisors          AthleteAdvisor[]
   guardians         AthleteGuardian[]
@@ -216,10 +253,12 @@ model Athlete {
   deals             Deal[]
   documents         Document[]               @relation("AthleteDocuments")
   timelineEvents    TimelineEvent[]          @relation("AthleteTimelineEvents")
+  portalTasks       PortalTask[]             @relation("AthletePortalTasks")
 
   @@index([organizationId, lastName, firstName])
   @@index([organizationId, sport])
   @@index([createdById])
+  @@index([portalUserId])
   @@map("athletes")
 }
 
@@ -333,6 +372,7 @@ model Deal {
   packets               Packet[]
   revisions             DealRevision[]
   timelineEvents        TimelineEvent[]        @relation("DealTimelineEvents")
+  portalTasks           PortalTask[]           @relation("DealPortalTasks")
 
   @@index([organizationId, status, updatedAt])
   @@index([organizationId, athleteId, createdAt])
@@ -420,26 +460,33 @@ model RiskIssue {
 
 /// Uploaded file metadata and storage pointer for athlete and deal documents.
 model Document {
-  id               String                   @id @default(uuid()) @db.Uuid
-  organizationId   String                   @db.Uuid
-  athleteId        String?                  @db.Uuid
-  dealId           String?                  @db.Uuid
-  filename         String
-  mimeType         String
-  sizeBytes        Int
-  storageKey       String                   @unique
-  extractionStatus DocumentExtractionStatus @default(PENDING)
-  uploadedById     String                   @db.Uuid
-  createdAt        DateTime                 @default(now())
-  updatedAt        DateTime                 @updatedAt
-  organization     Organization             @relation(fields: [organizationId], references: [id])
-  athlete          Athlete?                 @relation("AthleteDocuments", fields: [athleteId], references: [id])
-  deal             Deal?                    @relation("DealDocuments", fields: [dealId], references: [id])
-  uploadedBy       User                     @relation("DocumentUploadedBy", fields: [uploadedById], references: [id])
+  id                        String                   @id @default(uuid()) @db.Uuid
+  organizationId            String                   @db.Uuid
+  athleteId                 String?                  @db.Uuid
+  dealId                    String?                  @db.Uuid
+  filename                  String
+  mimeType                  String
+  sizeBytes                 Int
+  storageKey                String                   @unique
+  extractionStatus          DocumentExtractionStatus @default(PENDING)
+  uploadedById              String                   @db.Uuid
+  /// Set when a document is submitted via the athlete portal against a specific task.
+  portalTaskId              String?                  @db.Uuid
+  /// Set when the upload actor is an athlete portal user (non-operator upload).
+  submittedByAthleteUserId  String?                  @db.Uuid
+  createdAt                 DateTime                 @default(now())
+  updatedAt                 DateTime                 @updatedAt
+  organization              Organization             @relation(fields: [organizationId], references: [id])
+  athlete                   Athlete?                 @relation("AthleteDocuments", fields: [athleteId], references: [id])
+  deal                      Deal?                    @relation("DealDocuments", fields: [dealId], references: [id])
+  uploadedBy                User                     @relation("DocumentUploadedBy", fields: [uploadedById], references: [id])
+  submittedByAthlete        User?                    @relation("DocumentSubmittedByAthlete", fields: [submittedByAthleteUserId], references: [id])
+  portalTask                PortalTask?              @relation("PortalTaskDocuments", fields: [portalTaskId], references: [id])
 
   @@index([organizationId, athleteId, createdAt])
   @@index([organizationId, dealId, createdAt])
   @@index([uploadedById])
+  @@index([portalTaskId])
   @@map("documents")
 }
 
@@ -475,6 +522,75 @@ model Packet {
   @@index([organizationId, dealId, createdAt])
   @@index([generatedById])
   @@map("packets")
+}
+
+/// Export artifact record — tracks requested, in-progress, and completed export jobs.
+/// status=QUEUED means the job is enqueued; PROCESSING means active; READY means
+/// the artifact is in S3; FAILED means the job failed and failureReason is set.
+model ExportArtifact {
+  id                String               @id @default(uuid()) @db.Uuid
+  organizationId    String               @db.Uuid
+  type              ExportArtifactType
+  status            ExportArtifactStatus @default(QUEUED)
+  /// Optional link to a specific packet this artifact was generated from.
+  packetId          String?              @db.Uuid
+  dealId            String?              @db.Uuid
+  athleteId         String?              @db.Uuid
+  /// S3 key for the artifact blob — null until status=READY.
+  storageKey        String?
+  mimeType          String?
+  filename          String?
+  /// Frozen snapshot of the packet/deal metadata included in the export.
+  metadataJson      Json?
+  failureReason     String?
+  requestedByUserId String               @db.Uuid
+  completedAt       DateTime?
+  failedAt          DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  organization      Organization         @relation(fields: [organizationId], references: [id])
+  requestedBy       User                 @relation("ExportArtifactRequestedBy", fields: [requestedByUserId], references: [id])
+
+  @@index([organizationId, type, status, createdAt])
+  @@index([organizationId, packetId])
+  @@index([organizationId, dealId])
+  @@index([requestedByUserId])
+  @@map("export_artifacts")
+}
+
+/// Athlete-facing missing-item or approval task created by an operator
+/// against a specific deal and optionally linked to a packet checklist item.
+model PortalTask {
+  id                     String           @id @default(uuid()) @db.Uuid
+  organizationId         String           @db.Uuid
+  athleteId              String           @db.Uuid
+  dealId                 String           @db.Uuid
+  packetId               String?          @db.Uuid
+  type                   PortalTaskType
+  status                 PortalTaskStatus @default(PENDING)
+  title                  String
+  description            String?
+  /// The completeness checklist code this task addresses (e.g. MISSING_DOCUMENTS).
+  checklistCode          String?
+  requestedDocumentLabel String?
+  requiresApproval       Boolean          @default(false)
+  dueDate                DateTime?
+  createdByUserId        String           @db.Uuid
+  completedAt            DateTime?
+  rejectedAt             DateTime?
+  rejectionReason        String?
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @updatedAt
+  organization           Organization     @relation(fields: [organizationId], references: [id])
+  athlete                Athlete          @relation("AthletePortalTasks", fields: [athleteId], references: [id])
+  deal                   Deal             @relation("DealPortalTasks", fields: [dealId], references: [id])
+  createdBy              User             @relation("PortalTaskCreatedBy", fields: [createdByUserId], references: [id])
+  documents              Document[]       @relation("PortalTaskDocuments")
+
+  @@index([organizationId, athleteId, status])
+  @@index([organizationId, dealId, status])
+  @@index([createdByUserId])
+  @@map("portal_tasks")
 }
 
 /// Append-only cross-domain timeline for athlete and deal lifecycle events.

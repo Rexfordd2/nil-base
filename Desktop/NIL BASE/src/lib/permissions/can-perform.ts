@@ -21,7 +21,16 @@ export type Permission =
   | "review:resolve"
   | "document:upload"
   | "packet:generate"
-  | "audit:read";
+  | "audit:read"
+  // export permissions
+  | "export:request"
+  | "export:download"
+  // portal (operator side) — creating tasks, reviewing submissions
+  | "portal:task:create"
+  | "portal:task:review"
+  // portal (athlete side) — scoped via ownership, not role hierarchy
+  | "portal:evidence:submit"
+  | "portal:action:approve";
 
 /**
  * Role hierarchy — lower index = higher privilege.
@@ -63,6 +72,17 @@ const PERMISSION_MAP: Record<Permission, OrgRole> = {
   "document:upload": "ADVISOR",
   "packet:generate": "ADVISOR",
   "audit:read": "REVIEWER",
+  // export permissions (operator-only)
+  "export:request": "ADVISOR",
+  "export:download": "REVIEWER",
+  // portal task management (operator-only)
+  "portal:task:create": "ADVISOR",
+  "portal:task:review": "REVIEWER",
+  // athlete portal writes: mapped to ATHLETE role.
+  // NOTE: canPerform(ATHLETE, ...) is true only for these two permissions.
+  // Athlete services ALSO validate ownership (athleteId match) before acting.
+  "portal:evidence:submit": "ATHLETE",
+  "portal:action:approve": "ATHLETE",
 };
 
 /**

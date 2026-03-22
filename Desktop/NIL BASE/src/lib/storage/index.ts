@@ -14,3 +14,4 @@
 export { generateUploadUrl } from "./generate-upload-url";
 export { generateDownloadUrl } from "./generate-download-url";
 export { buildStorageKey } from "./build-storage-key";
+export { uploadArtifact } from "./upload-artifact";
