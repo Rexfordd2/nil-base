@@ -10,6 +10,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { getAthletePortalContext } from "@/modules/portal";
+import { listNotificationsForUser } from "@/modules/notifications";
 import { ForbiddenError, UnauthenticatedError } from "@/lib/errors";
 
 export default async function PortalHomePage({
@@ -36,8 +37,21 @@ export default async function PortalHomePage({
   }
 
   let ctx;
+  let unreadNotificationCount = 0;
   try {
     ctx = await getAthletePortalContext(resolvedOrgId);
+    // Fetch unread notifications for the athlete — non-blocking, swallow errors
+    try {
+      const notes = await listNotificationsForUser({
+        orgId: resolvedOrgId,
+        recipientUserId: user.userId,
+        unreadOnly: true,
+        limit: 20,
+      });
+      unreadNotificationCount = notes.length;
+    } catch {
+      // notifications are non-critical
+    }
   } catch (err) {
     if (err instanceof UnauthenticatedError) redirect("/sign-in");
     if (err instanceof ForbiddenError) {
@@ -56,6 +70,19 @@ export default async function PortalHomePage({
 
   return (
     <div className="space-y-6">
+      {/* Unread notifications banner */}
+      {unreadNotificationCount > 0 && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50 p-4">
+          <p className="text-sm font-medium text-blue-800">
+            You have {unreadNotificationCount} new notification
+            {unreadNotificationCount === 1 ? "" : "s"} from your advisor.
+          </p>
+          <p className="mt-0.5 text-xs text-blue-600">
+            Contact your advisor for details or check your task list below.
+          </p>
+        </div>
+      )}
+
       <div>
         <h1 className="text-xl font-semibold text-gray-900">
           {ctx.athleteFirstName} {ctx.athleteLastName}

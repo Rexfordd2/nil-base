@@ -6,13 +6,17 @@
  * - Current org display
  * - Org switcher link (routes to /select-organization)
  * - Invite teammate link (routes to /dashboard/invite — wired in orgs domain)
+ * - Notification count badge (async, non-blocking via Suspense)
  *
  * Does NOT own auth logic. Auth + org guards are applied in the dashboard layout.
  */
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import type { ActiveOrgContext } from "@/modules/orgs";
 import { UserButton } from "@clerk/nextjs";
+import { getCurrentUser } from "@/lib/auth";
+import { NotificationCount } from "./notification-count";
+import { OperatorSidebar } from "./operator-sidebar";
 
 interface AppShellProps {
   children: ReactNode;
@@ -26,36 +30,51 @@ const orgTypeLabel: Record<string, string> = {
   OPERATOR: "Operator",
 };
 
-export function AppShell({ children, orgCtx }: AppShellProps) {
+export async function AppShell({ children, orgCtx }: AppShellProps) {
+  const currentUser = await getCurrentUser();
+
   return (
-    <div className="flex min-h-screen flex-col bg-gray-50">
-      <header className="border-b bg-white px-6 py-3">
-        <div className="flex items-center justify-between">
-          {/* Brand + org context */}
-          <div className="flex items-center gap-4">
+    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
+      <header className="border-b border-slate-800 bg-slate-950 px-6 py-3">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex min-w-0 items-center gap-4">
             <Link
-              href="/dashboard"
-              className="text-sm font-semibold tracking-tight text-gray-900 hover:text-gray-600"
+              href="/dashboard/athletes"
+              className="shrink-0 text-sm font-semibold uppercase tracking-[0.14em] text-slate-100 transition-colors hover:text-slate-300"
             >
               NIL Base
             </Link>
-            <div className="hidden h-4 w-px bg-gray-200 sm:block" />
-            <div className="hidden sm:flex sm:flex-col">
-              <span className="text-xs font-medium text-gray-900 leading-tight">
+            <div className="hidden h-5 w-px bg-slate-800 sm:block" />
+            <div className="hidden min-w-0 sm:flex sm:flex-col">
+              <span className="truncate text-xs font-semibold uppercase tracking-[0.12em] text-slate-200">
                 {orgCtx.orgName}
               </span>
-              <span className="text-xs text-gray-500 leading-tight">
-                {orgTypeLabel[orgCtx.orgType] ?? orgCtx.orgType} ·{" "}
+              <span className="truncate font-mono text-[11px] tracking-wide text-slate-400">
+                {orgTypeLabel[orgCtx.orgType] ?? orgCtx.orgType} /{" "}
                 {orgCtx.role}
               </span>
             </div>
           </div>
 
-          {/* Right-side actions */}
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            {currentUser && (
+              <Link
+                href="/dashboard/notifications"
+                className="inline-flex items-center rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-slate-100"
+                aria-label="Notifications"
+              >
+                Activity Log
+                <Suspense fallback={null}>
+                  <NotificationCount
+                    orgId={orgCtx.orgId}
+                    userId={currentUser.userId}
+                  />
+                </Suspense>
+              </Link>
+            )}
             <Link
               href="/select-organization"
-              className="text-xs text-gray-500 hover:text-gray-900"
+              className="hidden text-xs text-slate-400 transition-colors hover:text-slate-100 sm:inline"
             >
               Switch org
             </Link>
@@ -65,54 +84,9 @@ export function AppShell({ children, orgCtx }: AppShellProps) {
       </header>
 
       <div className="flex flex-1">
-        {/* Sidebar */}
-        <nav
-          className="hidden w-52 flex-col border-r bg-white px-4 py-6 sm:flex"
-          aria-label="Main navigation"
-        >
-          <NavItem href="/dashboard" label="Overview" />
-          <NavItem href="/dashboard/athletes" label="Athletes" />
-          <NavItem href="/dashboard/invite" label="Invite teammate" />
-          <div className="mt-4 border-t pt-4">
-            <p className="mb-2 px-2 text-xs font-medium uppercase tracking-wide text-gray-400">
-              Coming soon
-            </p>
-            <NavItem href="/deals" label="Deals" disabled />
-            <NavItem href="/documents" label="Documents" disabled />
-            <NavItem href="/audit" label="Audit log" disabled />
-          </div>
-        </nav>
-
-        {/* Page content */}
+        <OperatorSidebar />
         <main className="flex-1 overflow-auto p-6">{children}</main>
       </div>
     </div>
-  );
-}
-
-function NavItem({
-  href,
-  label,
-  disabled = false,
-}: {
-  href: string;
-  label: string;
-  disabled?: boolean;
-}) {
-  if (disabled) {
-    return (
-      <span className="mb-1 block cursor-not-allowed rounded px-2 py-1.5 text-sm text-gray-400">
-        {label}
-      </span>
-    );
-  }
-
-  return (
-    <Link
-      href={href}
-      className="mb-1 block rounded px-2 py-1.5 text-sm text-gray-700 hover:bg-gray-100 hover:text-gray-900"
-    >
-      {label}
-    </Link>
   );
 }

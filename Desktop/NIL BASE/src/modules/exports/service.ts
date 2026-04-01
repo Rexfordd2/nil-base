@@ -15,7 +15,8 @@ import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { createAuditEvent } from "@/modules/audit";
 import { buildStorageKey, generateDownloadUrl as storageDownloadUrl, uploadArtifact } from "@/lib/storage";
-import { addTimelineEvent } from "@/modules/timeline";
+import { createTimelineEvent } from "@/modules/timeline";
+import { emitWorkflowNotification, NOTIFICATION_TYPES } from "@/modules/notifications";
 import { listAuditEvents } from "@/modules/audit";
 import {
   insertExportArtifact,
@@ -150,8 +151,15 @@ function buildAuditCsv(
 
 /**
  * Creates a deterministic export artifact for a packet.
- * For PACKET_PDF: records QUEUED (async job would render PDF; MVP surfaces metadata JSON).
- *   The artifact is immediately completed with a JSON metadata file so the UI is honest.
+ *
+ * PILOT BUILD NOTE: This produces a structured JSON data export, NOT a rendered PDF.
+ * The file contains the packet metadata, deal summary, evidence checklist, and
+ * AI-generated narrative fields in machine-readable form. A human-readable PDF
+ * renderer is not yet implemented. Design partners receive a .json file.
+ *
+ * The artifact type is stored as PACKET_PDF in the enum (schema constraint),
+ * but the MIME type and filename make the JSON nature explicit.
+ *
  * Emits: packet.export.requested, packet.export.generated
  */
 export async function generatePacketExport(input: {
@@ -163,6 +171,7 @@ export async function generatePacketExport(input: {
   const ctx = await requireOrgAccess(input.orgId, "packet:generate");
 
   const metadata = await buildPacketExportMetadata(input.packetId, input.orgId);
+  const packetVersion = (metadata.packet as Record<string, unknown>).version ?? "1";
 
   const artifact = await insertExportArtifact({
     organizationId: input.orgId,
@@ -171,7 +180,8 @@ export async function generatePacketExport(input: {
     dealId: input.dealId,
     athleteId: input.athleteId ?? null,
     mimeType: "application/json",
-    filename: `packet-${input.packetId}-v${(metadata.packet as Record<string, unknown>).version}-export.json`,
+    // Filename explicitly identifies this as a data export, not a PDF.
+    filename: `packet-data-export-v${packetVersion}-${input.packetId}.json`,
     metadataJson: metadata,
     requestedByUserId: ctx.user.userId,
   });
@@ -191,11 +201,12 @@ export async function generatePacketExport(input: {
 
   // Synchronously upload the metadata JSON as the export artifact.
   // This is the deterministic MVP path — no binary PDF yet, but a real artifact exists.
+  const exportFilename = artifact.filename ?? `packet-data-export-${artifact.id}.json`;
   const storageKey = buildStorageKey({
     orgId: input.orgId,
     entityType: "export-artifacts",
     entityId: artifact.id,
-    filename: artifact.filename ?? `export-${artifact.id}.json`,
+    filename: exportFilename,
   });
 
   let finalRecord: ExportArtifactRecord;
@@ -210,7 +221,7 @@ export async function generatePacketExport(input: {
     const updated = await updateExportArtifactReady(artifact.id, input.orgId, {
       storageKey,
       mimeType: "application/json",
-      filename: artifact.filename ?? `export-${artifact.id}.json`,
+      filename: exportFilename,
     });
 
     finalRecord = toRecord(updated);
@@ -229,15 +240,26 @@ export async function generatePacketExport(input: {
     });
 
     if (input.athleteId) {
-      await addTimelineEvent({
+      await createTimelineEvent({
         orgId: input.orgId,
         athleteId: input.athleteId,
         dealId: input.dealId,
         actorUserId: ctx.user.userId,
         eventType: "EXPORT_GENERATED",
         note: `Packet export generated (${artifact.filename ?? "export"})`,
+        dedupeKey: `export.generated:${artifact.id}`,
       });
     }
+
+    await emitWorkflowNotification({
+      orgId: input.orgId,
+      recipientUserId: ctx.user.userId,
+      type: NOTIFICATION_TYPES.EXPORT_GENERATED,
+      message: `Export ready: ${artifact.filename ?? "packet export"}`,
+      linkedEntityType: "ExportArtifact",
+      linkedEntityId: artifact.id,
+      dedupeKey: `export.generated.notify:${artifact.id}`,
+    });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     const failed = await updateExportArtifactFailed(artifact.id, input.orgId, reason);
@@ -250,6 +272,16 @@ export async function generatePacketExport(input: {
       entityId: artifact.id,
       action: "packet.export.failed",
       after: { packetId: input.packetId, failureReason: reason },
+    });
+
+    await emitWorkflowNotification({
+      orgId: input.orgId,
+      recipientUserId: ctx.user.userId,
+      type: NOTIFICATION_TYPES.EXPORT_FAILED,
+      message: `Export failed: ${artifact.filename ?? "packet export"}. Reason: ${reason}`,
+      linkedEntityType: "ExportArtifact",
+      linkedEntityId: artifact.id,
+      dedupeKey: `export.failed.notify:${artifact.id}`,
     });
   }
 
@@ -410,7 +442,16 @@ export async function getExportDownloadUrl(
 ): Promise<{ url: string; artifact: ExportArtifactRecord }> {
   const ctx = await requireOrgAccess(orgId, "deal:read");
 
-  const row = await findExportArtifactById(exportId, orgId);
+  // Reject malformed IDs before hitting the database.
+  const exportIdParsed = getExportSchema.safeParse({ exportId });
+  if (!exportIdParsed.success) {
+    throw new ValidationError(
+      "Invalid export ID",
+      exportIdParsed.error.flatten().fieldErrors as Record<string, string[]>,
+    );
+  }
+
+  const row = await findExportArtifactById(exportIdParsed.data.exportId, orgId);
   if (!row) throw new NotFoundError("ExportArtifact", exportId);
 
   if (row.status !== "READY" || !row.storageKey) {

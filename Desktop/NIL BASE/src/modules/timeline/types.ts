@@ -12,7 +12,10 @@ export type TimelineEventType =
   | "EVIDENCE_SUBMITTED"
   | "ACTION_APPROVED"
   | "SUBMISSION_REJECTED"
-  | "EXPORT_GENERATED";
+  | "EXPORT_GENERATED"
+  | "PACKET_GENERATED"
+  | "TASK_CREATED"
+  | "REVIEWER_ASSIGNED";
 
 export interface CreateTimelineEventInput {
   orgId: string;
@@ -22,6 +25,9 @@ export interface CreateTimelineEventInput {
   eventType: TimelineEventType;
   note?: string;
   occurredAt?: Date;
+  /** Caller-supplied idempotency key — if a timeline event with this key already
+   *  exists for the org, the create is silently skipped. */
+  dedupeKey?: string;
 }
 
 export interface TimelineEventRecord {

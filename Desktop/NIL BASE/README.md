@@ -8,20 +8,20 @@ Advisor-side workflow system for NIL deal intake, risk review, packet preparatio
 
 ---
 
-## What Is Not Implemented Yet
+## Launch Status
 
-This repository is at **Phase 1 / step 1.1 — Bootstrap only**.
+NIL Base is currently configured for a **narrow private beta launch** around:
 
-The following are scaffolded as stubs and explicitly not implemented:
+- Advisor-first intake and deal workflow
+- Red-flag handling and revision control foundations
+- Activity logging and org-scoped auditability
+- Portable athlete record continuity
+- Athlete portal task handoff
 
-- No auth flow (Clerk integration — Phase 1 / step 1.2)
-- No database schema (Prisma models — Phase 1 / steps 1.2–1.6)
-- No athlete records, deals, or documents (Phase 1 / steps 1.4–1.6)
-- No risk review, packet generation, or exports (Phase 2)
-- No athlete portal or notifications (Phase 3)
-- No AI extraction or summary (Phase 4)
+This is not a broad marketplace or athlete social app. AI is embedded as workflow copilot support,
+not the headline product.
 
-See [docs/plan/mvp-task-graph.md](docs/plan/mvp-task-graph.md) for the full phased build order.
+See `LAUNCH_AUDIT.md` for current ship/defer decisions.
 
 The following are permanently out of scope for the MVP:
 - Marketplace or brand discovery network
@@ -45,11 +45,10 @@ The following are permanently out of scope for the MVP:
 # 1. Install dependencies
 npm install
 
-# 2. Copy environment template
+# 2. Copy environment template (single local source of truth)
 cp .env.example .env.local
-# Fill in: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, CLERK_SECRET_KEY,
-# CLERK_WEBHOOK_SECRET, DATABASE_URL (use the default below for local)
-# S3 vars will use local MinIO — see docker-compose.yml
+# Fill every required value in .env.local before running build/migrate/start/worker.
+# Local scripts that need env vars (Prisma + worker) load .env.local automatically.
 
 # 3. Start local infrastructure
 docker compose up -d
@@ -71,6 +70,13 @@ npm run worker
 ```
 
 The web app runs at http://localhost:3000.
+
+### Local env contract
+
+- Use `.env.local` as the only local env file for app + Prisma CLI + worker.
+- `next build`, `next dev`, and `next start` read `.env.local` through Next.js env loading.
+- `npm run db:*` and `npm run worker` load `.env.local` automatically when present via `scripts/run-with-optional-local-env.mjs`.
+- `.env` is not required for local bootstrap.
 
 ---
 
@@ -196,11 +202,15 @@ Key decisions:
 
 ---
 
-## Next Steps
+## Launch Focus
 
-Phase 1 / step 1.1 (this bootstrap) is complete.
+Launch scope prioritizes one credible wedge:
 
-Next: **Phase 1 / step 1.3 — Audit primitive**
-Implement `createAuditEvent` so all later domains can emit audit events. This is a prerequisite for every other domain.
+- intake deals
+- identify red flags
+- prepare evidence packets
+- manage revisions
+- document approvals
+- preserve portable athlete records across recruiting and transfer changes
 
-See [docs/plan/mvp-task-graph.md](docs/plan/mvp-task-graph.md) for the full build order.
+Anything outside that wedge should be treated as deferred or private-beta only until proven.

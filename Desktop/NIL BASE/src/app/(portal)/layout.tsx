@@ -30,7 +30,7 @@ export default async function PortalLayout({ children }: { children: ReactNode }
     <div className="min-h-screen bg-gray-50">
       <header className="border-b bg-white">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-3">
-          <span className="text-sm font-semibold text-gray-900">NIL Base · Athlete Portal</span>
+          <span className="text-sm font-semibold text-gray-900">NIL Base · Athlete Task Portal</span>
           <span className="text-xs text-gray-500">{user.email}</span>
         </div>
       </header>

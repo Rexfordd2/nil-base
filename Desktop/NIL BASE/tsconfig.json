@@ -40,9 +40,6 @@
       "@/modules/*": [
         "./src/modules/*"
       ],
-      "@/generated/*": [
-        "./src/generated/*"
-      ],
       "@/test/*": [
         "./src/test/*"
       ]
@@ -51,10 +48,12 @@
     "noEmit": true
   },
   "include": [
-    "next-env.d.ts",
     "**/*.ts",
     "**/*.tsx",
-    ".next/types/**/*.ts"
+    ".next-build-*/types/**/*.ts",
+    ".next-build/types/**/*.ts",
+    ".next/types/**/*.ts",
+    "next-env.d.ts"
   ],
   "exclude": [
     "node_modules"

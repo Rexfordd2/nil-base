@@ -1,48 +1,87 @@
 /**
  * NIL Base background worker.
  *
- * This is the entry point for the pg-boss worker process.
- * It runs as a separate process from the Next.js web server.
+ * Starts a pg-boss consumer, registers job handlers, and handles graceful shutdown.
  *
- * Start locally: npm run worker
- * Deploy: separate Railway service pointing at this file via tsx.
+ * Environment variables required:
+ *   DATABASE_URL
+ *   CLERK_SECRET_KEY
+ *   CLERK_WEBHOOK_SECRET
+ *   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+ *   S3_BUCKET
+ *   S3_REGION
+ *   AWS_ACCESS_KEY_ID
+ *   AWS_SECRET_ACCESS_KEY
  *
- * Security rules:
- * - This process has access to DATABASE_URL, S3_*, and AI API keys.
- * - It does NOT have access to CLERK_SECRET_KEY or user session tokens.
- * - Worker DB role should have read/write but NO DDL privileges in production.
- *
- * Job types registered here must match JOB_NAMES in @/lib/jobs/job-names.ts.
- *
- * TODO (Phase 1 / step 1.7): implement pg-boss client, connect, and register handlers.
+ * Optional:
+ *   S3_ENDPOINT
+ *   OPENAI_API_KEY / ANTHROPIC_API_KEY (recommended for AI jobs)
  */
+import PgBoss from "pg-boss";
+import { JOB_NAMES } from "@/lib/jobs/job-names";
+import { handleDocumentExtract } from "./handlers/document-extract";
+import { handlePacketAiSummary } from "./handlers/packet-ai-summary";
+import { assertWorkerReady } from "@/lib/env-check";
 
-import { logger } from "../src/lib/observability/logger";
-
-async function startWorker() {
-  logger.info("NIL Base worker starting", { pid: process.pid });
-
-  // TODO (Phase 1 / step 1.7):
-  // 1. Instantiate pg-boss with DATABASE_URL
-  // 2. Call boss.start()
-  // 3. Register job handlers from worker/handlers/
-  // 4. Set up graceful shutdown on SIGTERM / SIGINT
-
-  logger.info("Worker started — no job handlers registered yet (Phase 1 / step 1.7)");
-
-  // Keep the process alive until shutdown signal.
-  process.on("SIGTERM", () => {
-    logger.info("Worker shutting down (SIGTERM)");
-    process.exit(0);
-  });
-
-  process.on("SIGINT", () => {
-    logger.info("Worker shutting down (SIGINT)");
-    process.exit(0);
-  });
+// Fail-close startup: abort if any critical env var is missing.
+try {
+  assertWorkerReady();
+} catch (err) {
+  console.error("[worker]", err instanceof Error ? err.message : String(err));
+  process.exit(1);
 }
 
-startWorker().catch((err: unknown) => {
-  logger.error("Worker failed to start", { error: String(err) });
+// DATABASE_URL is guaranteed non-empty by assertWorkerReady() above which exits if missing.
+const databaseUrl = process.env["DATABASE_URL"] ?? "";
+const boss = new PgBoss(databaseUrl);
+
+boss.on("error", (error: unknown) => {
+  console.error("[worker] pg-boss error", error);
+});
+
+async function start() {
+  console.log("[worker] starting pg-boss...");
+  await boss.start();
+  console.log("[worker] pg-boss started");
+
+  // Register handlers. In pg-boss v10 the handler receives Job<T>[].
+  await boss.work<{ documentId: string; dealId: string; orgId: string }>(
+    JOB_NAMES.DOCUMENT_EXTRACT,
+    { batchSize: 3 },
+    async (jobs) => {
+      for (const job of jobs) {
+        console.log(`[worker] processing ${JOB_NAMES.DOCUMENT_EXTRACT} job ${job.id}`);
+        await handleDocumentExtract(job);
+      }
+    },
+  );
+
+  await boss.work<{ packetId: string; dealId: string; orgId: string }>(
+    JOB_NAMES.PACKET_AI_SUMMARY,
+    { batchSize: 2 },
+    async (jobs) => {
+      for (const job of jobs) {
+        console.log(`[worker] processing ${JOB_NAMES.PACKET_AI_SUMMARY} job ${job.id}`);
+        await handlePacketAiSummary(job);
+      }
+    },
+  );
+
+  console.log("[worker] handlers registered — waiting for jobs");
+}
+
+// Graceful shutdown
+async function shutdown(signal: string) {
+  console.log(`[worker] received ${signal}, shutting down...`);
+  await boss.stop({ graceful: true, timeout: 10000 });
+  console.log("[worker] shutdown complete");
+  process.exit(0);
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+
+start().catch((err) => {
+  console.error("[worker] failed to start", err);
   process.exit(1);
 });

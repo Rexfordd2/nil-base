@@ -7,7 +7,7 @@
  *
  * In production, the module is loaded once and this guard is a no-op.
  */
-import { PrismaClient } from "@/generated/prisma";
+import { PrismaClient } from "@prisma/client";
 
 function makePrismaClient() {
   return new PrismaClient({

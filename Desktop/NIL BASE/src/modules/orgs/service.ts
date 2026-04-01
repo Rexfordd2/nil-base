@@ -17,7 +17,7 @@ import {
   getMembershipForOrg,
 } from "@/modules/users-and-membership";
 import type { OrgRole } from "@/lib/auth/types";
-import type { OrganizationType } from "@/generated/prisma";
+import type { OrganizationType } from "@prisma/client";
 import {
   insertOrganization,
   insertOwnerMembership,
@@ -30,11 +30,16 @@ import {
   findMembershipByOrgAndUser,
   updateMembershipRole,
   countMemberships,
+  findOrgConfig,
+  upsertOrgConfig,
 } from "./queries";
 import {
   createOrgSchema,
   inviteMemberSchema,
   changeMembershipRoleSchema,
+  setOrgReviewRulesSchema,
+  setOrgIssueTypeCatalogSchema,
+  setOrgWorkflowTemplateSchema,
 } from "./validators";
 import type {
   CreateOrgInput,
@@ -47,8 +52,15 @@ import type {
   InvitationSummary,
   ActiveOrgContext,
   OrgType,
+  OrgConfigRecord,
+  OrgReviewRules,
+  OrgIssueTypeEntry,
+  OrgWorkflowTemplate,
+  SetOrgReviewRulesInput,
+  SetOrgIssueTypeCatalogInput,
+  SetOrgWorkflowTemplateInput,
 } from "./types";
-import type { OrganizationRole } from "@/generated/prisma";
+import type { OrganizationRole } from "@prisma/client";
 
 /**
  * createOrganization — creates an Organization and assigns the creator as OWNER.
@@ -389,3 +401,166 @@ export async function getOrgById(orgId: string): Promise<OrgSummary | null> {
  * createOrg — alias for createOrganization, kept for backward compatibility.
  */
 export { createOrganization as createOrg };
+
+// ─── Org Config defaults ───────────────────────────────────────────────────
+
+const DEFAULT_REVIEW_RULES: OrgReviewRules = {
+  blockReadyOnAnyOpenIssue: true,
+  blockSubmitOnHighCriticalOnly: true,
+};
+
+const DEFAULT_ISSUE_TYPE_CATALOG: OrgIssueTypeEntry[] = [
+  { code: "MISSING_BUSINESS_PURPOSE", label: "Missing Business Purpose", defaultSeverity: "HIGH" },
+  { code: "INCOMPLETE_DELIVERABLE", label: "Incomplete Deliverable", defaultSeverity: "MEDIUM" },
+  { code: "COMPENSATION_CONCERN", label: "Compensation Concern", defaultSeverity: "HIGH" },
+  { code: "ELIGIBILITY_RISK", label: "Eligibility Risk", defaultSeverity: "CRITICAL" },
+  { code: "THIRD_PARTY_CONFLICT", label: "Third-Party Conflict", defaultSeverity: "HIGH" },
+  { code: "EXCLUSIVITY_CLAUSE", label: "Exclusivity Clause", defaultSeverity: "MEDIUM" },
+  { code: "IP_RIGHTS_ISSUE", label: "IP Rights Issue", defaultSeverity: "MEDIUM" },
+  { code: "DISCLOSURE_REQUIRED", label: "Required Disclosure Missing", defaultSeverity: "HIGH" },
+];
+
+const DEFAULT_WORKFLOW_TEMPLATE: OrgWorkflowTemplate = {};
+
+function toOrgConfigRecord(
+  raw: Awaited<ReturnType<typeof findOrgConfig>>,
+): OrgConfigRecord {
+  const reviewRules: OrgReviewRules =
+    raw?.reviewRulesJson
+      ? { ...DEFAULT_REVIEW_RULES, ...(raw.reviewRulesJson as Partial<OrgReviewRules>) }
+      : { ...DEFAULT_REVIEW_RULES };
+
+  const issueTypesCatalog: OrgIssueTypeEntry[] = Array.isArray(raw?.issueTypesCatalogJson)
+    ? (raw!.issueTypesCatalogJson as unknown as OrgIssueTypeEntry[])
+    : [...DEFAULT_ISSUE_TYPE_CATALOG];
+
+  const workflowTemplate: OrgWorkflowTemplate =
+    raw?.workflowTemplateJson
+      ? (raw.workflowTemplateJson as OrgWorkflowTemplate)
+      : { ...DEFAULT_WORKFLOW_TEMPLATE };
+
+  return {
+    id: raw?.id ?? "",
+    organizationId: raw?.organizationId ?? "",
+    reviewRules,
+    issueTypesCatalog,
+    workflowTemplate,
+    updatedAt: raw?.updatedAt ?? new Date(0),
+  };
+}
+
+// ─── getOrgConfig ──────────────────────────────────────────────────────────
+
+/**
+ * Returns the effective org config, merging stored settings with system defaults.
+ * Authorization: org membership (any role can read; advisors need to see rule behavior).
+ */
+export async function getOrgConfig(orgId: string): Promise<OrgConfigRecord> {
+  await requireOrgMembership(orgId);
+  const raw = await findOrgConfig(orgId);
+  return toOrgConfigRecord(raw);
+}
+
+// ─── setOrgReviewRules ─────────────────────────────────────────────────────
+
+/**
+ * Updates review rule flags for the org. Partial — only provided keys are changed.
+ * Authorization: org:manage (owners only).
+ */
+export async function setOrgReviewRules(
+  input: SetOrgReviewRulesInput,
+): Promise<OrgConfigRecord> {
+  await requireOrgAccess(input.orgId, "org:manage");
+
+  const parsed = setOrgReviewRulesSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ValidationError("Invalid review rules", parsed.error.flatten().fieldErrors as Record<string, string[]>);
+  }
+
+  const existing = await findOrgConfig(input.orgId);
+  const current: OrgReviewRules = existing?.reviewRulesJson
+    ? { ...DEFAULT_REVIEW_RULES, ...(existing.reviewRulesJson as Partial<OrgReviewRules>) }
+    : { ...DEFAULT_REVIEW_RULES };
+
+  const merged: OrgReviewRules = { ...current, ...input.rules };
+
+  const row = await upsertOrgConfig(input.orgId, { reviewRulesJson: merged as unknown as Record<string, unknown> });
+
+  await createAuditEvent({
+    orgId: input.orgId,
+    action: "org.config.review_rules.updated",
+    entityType: "OrgConfig",
+    entityId: row.id,
+    actorUserId: input.actorUserId,
+    before: { reviewRules: current },
+    after: { reviewRules: merged },
+  });
+
+  return toOrgConfigRecord(row);
+}
+
+// ─── setOrgIssueTypeCatalog ────────────────────────────────────────────────
+
+/**
+ * Replaces the issue type catalog for the org. Validates all entries.
+ * Authorization: org:manage.
+ */
+export async function setOrgIssueTypeCatalog(
+  input: SetOrgIssueTypeCatalogInput,
+): Promise<OrgConfigRecord> {
+  await requireOrgAccess(input.orgId, "org:manage");
+
+  const parsed = setOrgIssueTypeCatalogSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ValidationError("Invalid issue type catalog", parsed.error.flatten().fieldErrors as Record<string, string[]>);
+  }
+
+  const row = await upsertOrgConfig(input.orgId, {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    issueTypesCatalogJson: input.catalog as any[],
+  });
+
+  await createAuditEvent({
+    orgId: input.orgId,
+    action: "org.config.issue_catalog.updated",
+    entityType: "OrgConfig",
+    entityId: row.id,
+    actorUserId: input.actorUserId,
+    after: { entryCount: input.catalog.length },
+  });
+
+  return toOrgConfigRecord(row);
+}
+
+// ─── setOrgWorkflowTemplate ────────────────────────────────────────────────
+
+/**
+ * Sets the workflow template (transition overrides) for the org.
+ * Overrides must be subsets of states in the existing deal status enum.
+ * Authorization: org:manage.
+ */
+export async function setOrgWorkflowTemplate(
+  input: SetOrgWorkflowTemplateInput,
+): Promise<OrgConfigRecord> {
+  await requireOrgAccess(input.orgId, "org:manage");
+
+  const parsed = setOrgWorkflowTemplateSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ValidationError("Invalid workflow template", parsed.error.flatten().fieldErrors as Record<string, string[]>);
+  }
+
+  const row = await upsertOrgConfig(input.orgId, {
+    workflowTemplateJson: input.template as Record<string, unknown>,
+  });
+
+  await createAuditEvent({
+    orgId: input.orgId,
+    action: "org.config.workflow_template.updated",
+    entityType: "OrgConfig",
+    entityId: row.id,
+    actorUserId: input.actorUserId,
+    after: { template: input.template },
+  });
+
+  return toOrgConfigRecord(row);
+}

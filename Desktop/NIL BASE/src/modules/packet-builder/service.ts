@@ -15,9 +15,13 @@
  *   exists creates version N+1 and preserves all prior versions.
  */
 import { requireOrgAccess } from "@/lib/auth";
+import { recordMetricEvent } from "@/modules/analytics";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { createAuditEvent } from "@/modules/audit";
+import { createTimelineEvent } from "@/modules/timeline";
+import { emitWorkflowNotification, NOTIFICATION_TYPES } from "@/modules/notifications";
 import { computeCompleteness } from "@/lib/completeness";
+import { enqueueJob, JOB_NAMES } from "@/lib/jobs";
 import {
   findPacketById,
   findLatestPacketForDeal as queryLatestPacket,
@@ -80,20 +84,23 @@ function toPacketRecord(
   const ids = Array.isArray(row.includedDocumentIds)
     ? (row.includedDocumentIds as string[])
     : [];
+  const r = row as typeof row & { summaryAiGenerated?: boolean };
   return {
-    id: row.id,
-    dealId: row.dealId,
-    orgId: row.organizationId,
-    version: row.version,
-    summaryJson: row.summaryJson as PacketSummaryJson | null,
-    evidenceChecklistJson: row.evidenceChecklistJson as EvidenceChecklist | null,
-    manifestJson: row.manifestJson as PacketManifest | null,
+    id: r.id,
+    dealId: r.dealId,
+    orgId: r.organizationId,
+    version: r.version,
+    summaryJson: r.summaryJson as PacketSummaryJson | null,
+    evidenceChecklistJson: r.evidenceChecklistJson as EvidenceChecklist | null,
+    manifestJson: r.manifestJson as PacketManifest | null,
     includedDocumentIds: ids,
-    dealRevisionNumber: row.dealRevisionNumber,
-    generatedById: row.generatedById,
-    exportedAt: row.exportedAt,
-    exportedByUserId: row.exportedByUserId,
-    createdAt: row.createdAt,
+    dealRevisionNumber: r.dealRevisionNumber,
+    generatedById: r.generatedById,
+    exportedAt: r.exportedAt,
+    exportedByUserId: r.exportedByUserId,
+    narrativeSummary: r.summary ?? null,
+    narrativeSummaryAiGenerated: r.summaryAiGenerated ?? false,
+    createdAt: r.createdAt,
   };
 }
 
@@ -435,6 +442,47 @@ export async function generatePacket(
       evidenceIsReady: evidenceChecklistJson.isReady,
     },
   });
+
+  await createTimelineEvent({
+    orgId: input.orgId,
+    athleteId: athlete.id,
+    dealId: parsed.data.dealId,
+    actorUserId: ctx.user.userId,
+    eventType: "PACKET_GENERATED",
+    note: `Packet v${version} generated (${includedDocumentIds.length} document${includedDocumentIds.length === 1 ? "" : "s"})`,
+    dedupeKey: `packet.generated:${row.id}`,
+  });
+
+  // Notify the deal creator (if different from the packet generator).
+  if (deal.createdById !== ctx.user.userId) {
+    await emitWorkflowNotification({
+      orgId: input.orgId,
+      recipientUserId: deal.createdById,
+      type: NOTIFICATION_TYPES.PACKET_GENERATED,
+      message: `Packet v${version} has been generated for "${deal.title}".`,
+      linkedEntityType: "Packet",
+      linkedEntityId: row.id,
+      dedupeKey: `packet.generated.notify:${row.id}:${deal.createdById}`,
+    });
+  }
+
+  // Enqueue AI summary drafting as a background job (non-blocking).
+  enqueueJob(JOB_NAMES.PACKET_AI_SUMMARY, {
+    packetId: row.id,
+    dealId: parsed.data.dealId,
+    orgId: input.orgId,
+  }).catch((err: unknown) => {
+    console.error("[packet-builder] failed to enqueue AI summary job", {
+      packetId: row.id,
+      error: String(err),
+    });
+  });
+
+  // Analytics: PACKET_FIRST_GENERATED recorded once per deal.
+  void recordMetricEvent(
+    { orgId: input.orgId, dealId: parsed.data.dealId, eventType: "PACKET_FIRST_GENERATED", occurredAt: new Date() },
+    { onlyIfFirst: true },
+  );
 
   return toPacketRecord(row);
 }

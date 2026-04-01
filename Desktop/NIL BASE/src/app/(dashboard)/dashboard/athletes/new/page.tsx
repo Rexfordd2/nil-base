@@ -192,5 +192,3 @@ function AthleteForm({
     </form>
   );
 }
-
-export { AthleteForm };

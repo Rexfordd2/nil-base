@@ -66,6 +66,20 @@ export async function findDocumentsByAthlete(organizationId: string, athleteId: 
   });
 }
 
+// ─── Deal existence check (used to verify deal ownership before linking) ──────
+
+/**
+ * Returns the deal row if it exists in the given org; null otherwise.
+ * Used by attachDocumentToDeal to verify the target deal is org-owned before
+ * updating the document's dealId.
+ */
+export async function findDealByIdScoped(id: string, organizationId: string) {
+  return db.deal.findFirst({
+    where: { id, ...withOrgScope(organizationId) },
+    select: { id: true, organizationId: true },
+  });
+}
+
 // ─── Document writes ──────────────────────────────────────────────────────────
 
 export async function insertDocument(data: {
@@ -104,6 +118,17 @@ export async function insertDocument(data: {
       createdAt: true,
       updatedAt: true,
     },
+  });
+}
+
+export async function updateDocumentExtractionStatus(
+  documentId: string,
+  organizationId: string,
+  status: "PENDING" | "PROCESSING" | "DONE" | "FAILED",
+): Promise<void> {
+  await db.document.updateMany({
+    where: { id: documentId, organizationId },
+    data: { extractionStatus: status as never },
   });
 }
 

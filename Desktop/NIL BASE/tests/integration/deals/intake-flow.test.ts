@@ -52,10 +52,8 @@ vi.mock("@/modules/audit", () => ({
 }));
 
 // ── Workflow mock ─────────────────────────────────────────────────────────────
-vi.mock("@/modules/workflow", () => ({
-  isValidTransition: vi.fn(),
-  getAllowedNextStatuses: vi.fn(),
-  VALID_TRANSITIONS: {
+vi.mock("@/modules/workflow", () => {
+  const TRANSITIONS: Record<string, string[]> = {
     DRAFT: ["REVIEW"],
     REVIEW: ["NEEDS_INFO", "READY"],
     NEEDS_INFO: ["REVIEW"],
@@ -63,8 +61,14 @@ vi.mock("@/modules/workflow", () => ({
     SUBMITTED: ["REVISED", "CLOSED"],
     REVISED: ["REVIEW"],
     CLOSED: [],
-  },
-}));
+  };
+  return {
+    isValidTransition: vi.fn((from: string, to: string) => TRANSITIONS[from]?.includes(to) ?? false),
+    isValidTransitionWithConfig: vi.fn((from: string, to: string) => TRANSITIONS[from]?.includes(to) ?? false),
+    getAllowedNextStatuses: vi.fn(),
+    VALID_TRANSITIONS: TRANSITIONS,
+  };
+});
 
 // ── Logger mock ───────────────────────────────────────────────────────────────
 vi.mock("@/lib/observability", () => ({
@@ -371,6 +375,8 @@ describe("Document linkage", () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    // attachDocumentToDeal now verifies the target deal belongs to this org.
+    mockDb.deal.findFirst.mockResolvedValueOnce({ id: DEAL_ID, organizationId: ORG_A });
     mockDb.document.update.mockResolvedValueOnce({
       id: DOC_ID,
       organizationId: ORG_A,

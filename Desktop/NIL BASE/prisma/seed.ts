@@ -16,7 +16,7 @@ import {
   OrganizationRole,
   OrganizationType,
   PrismaClient,
-} from "../src/generated/prisma";
+} from "@prisma/client";
 
 const db = new PrismaClient();
 
@@ -49,6 +49,23 @@ async function main() {
     },
   });
 
+  const athletePortalUser = await db.user.upsert({
+    where: { clerkUserId: "user_nil_base_athlete" },
+    update: {
+      email: "athlete@nilbase.local",
+      name: "NIL Base Athlete",
+      mfaEnabled: false,
+      activeOrganizationId: organization.id,
+    },
+    create: {
+      clerkUserId: "user_nil_base_athlete",
+      email: "athlete@nilbase.local",
+      name: "NIL Base Athlete",
+      mfaEnabled: false,
+      activeOrganizationId: organization.id,
+    },
+  });
+
   await db.organizationMembership.upsert({
     where: {
       organizationId_userId: {
@@ -66,10 +83,27 @@ async function main() {
     },
   });
 
+  await db.organizationMembership.upsert({
+    where: {
+      organizationId_userId: {
+        organizationId: organization.id,
+        userId: athletePortalUser.id,
+      },
+    },
+    update: {
+      role: OrganizationRole.ATHLETE,
+    },
+    create: {
+      organizationId: organization.id,
+      userId: athletePortalUser.id,
+      role: OrganizationRole.ATHLETE,
+    },
+  });
+
   const existingAthlete = await db.athlete.findFirst({
     where: {
       organizationId: organization.id,
-      firstName: "Jordan",
+      firstName: "Arianna",
       lastName: "Cole",
     },
   });
@@ -79,20 +113,27 @@ async function main() {
     (await db.athlete.create({
       data: {
         organizationId: organization.id,
-        firstName: "Jordan",
+        firstName: "Arianna",
         lastName: "Cole",
-        sport: "Football",
-        position: "WR",
+        sport: "Women's Basketball",
+        position: "Guard",
         eligibilityStatus: AthleteEligibilityStatus.ACTIVE,
         createdById: adminUser.id,
       },
     }));
 
+  if (athlete.portalUserId !== athletePortalUser.id) {
+    await db.athlete.update({
+      where: { id: athlete.id },
+      data: { portalUserId: athletePortalUser.id },
+    });
+  }
+
   const existingDeal = await db.deal.findFirst({
     where: {
       organizationId: organization.id,
       athleteId: athlete.id,
-      title: "Demo NIL Intake",
+      title: "Fuel Performance Endorsement Renewal",
     },
   });
 
@@ -102,8 +143,8 @@ async function main() {
       data: {
         organizationId: organization.id,
         athleteId: athlete.id,
-        title: "Demo NIL Intake",
-        category: DealCategory.OTHER,
+        title: "Fuel Performance Endorsement Renewal",
+        category: DealCategory.ASSOCIATED_ENTITY,
         status: DealStatus.DRAFT,
         sourceTag: DealSourceTag.MANUAL,
         createdById: adminUser.id,
@@ -115,6 +156,7 @@ async function main() {
       "Seed complete.",
       `Organization: ${organization.name}`,
       `Admin user: ${adminUser.email}`,
+      `Athlete portal user: ${athletePortalUser.email}`,
       `Athlete: ${athlete.firstName} ${athlete.lastName}`,
       `Draft deal: ${deal.title}`,
     ].join("\n"),

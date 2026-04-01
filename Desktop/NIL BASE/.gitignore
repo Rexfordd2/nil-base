@@ -45,3 +45,9 @@ pnpm-debug.log*
 
 # ── Railway / deployment ─────────────────────────────────────
 .railway/
+
+# Custom Next.js build output directories
+.next-build/
+.next-build-*/
+.next-build-dir
+screenshots/

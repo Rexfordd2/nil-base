@@ -3,7 +3,7 @@
  * Every query MUST include organizationId in the WHERE clause on org-owned tables.
  */
 import { db } from "@/lib/database";
-import type { OrganizationRole } from "@/generated/prisma";
+import type { OrganizationRole } from "@prisma/client";
 
 export async function findUserByClerkId(clerkUserId: string) {
   return db.user.findUnique({

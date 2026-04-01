@@ -156,6 +156,10 @@ export interface PacketRecord {
   generatedById: string;
   exportedAt: Date | null;
   exportedByUserId: string | null;
+  /** AI-drafted narrative summary accepted by a reviewer. null until a reviewer accepts. */
+  narrativeSummary: string | null;
+  /** True when narrativeSummary was populated from an accepted AI suggestion. */
+  narrativeSummaryAiGenerated: boolean;
   createdAt: Date;
 }
 

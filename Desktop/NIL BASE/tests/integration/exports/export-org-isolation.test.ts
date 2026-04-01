@@ -23,6 +23,8 @@ const {
   mockUploadArtifact,
   mockCreateAuditEvent,
   mockAddTimelineEvent,
+  mockCreateTimelineEvent,
+  mockEmitWorkflowNotification,
   mockDbPacketFirst,
   mockBuildStorageKey,
   mockStorageDownloadUrl,
@@ -36,6 +38,8 @@ const {
   mockUploadArtifact: vi.fn(),
   mockCreateAuditEvent: vi.fn(),
   mockAddTimelineEvent: vi.fn(),
+  mockCreateTimelineEvent: vi.fn(),
+  mockEmitWorkflowNotification: vi.fn(),
   mockDbPacketFirst: vi.fn(),
   mockBuildStorageKey: vi.fn().mockReturnValue("orgs/org-1/export-artifacts/ea-1/export.json"),
   mockStorageDownloadUrl: vi.fn().mockResolvedValue("https://signed-url.example.com/export.json"),
@@ -68,6 +72,15 @@ vi.mock("@/modules/audit", () => ({
 
 vi.mock("@/modules/timeline", () => ({
   addTimelineEvent: mockAddTimelineEvent,
+  createTimelineEvent: mockCreateTimelineEvent,
+}));
+
+vi.mock("@/modules/notifications", () => ({
+  emitWorkflowNotification: mockEmitWorkflowNotification,
+  NOTIFICATION_TYPES: {
+    "export.generated": "export.generated",
+    "export.failed": "export.failed",
+  },
 }));
 
 vi.mock("@/lib/database", () => ({
@@ -118,6 +131,8 @@ beforeEach(() => {
   mockRequireOrgAccess.mockResolvedValue({ user: { userId: USER_ID }, orgId: ORG_ID, role: "ADVISOR" });
   mockCreateAuditEvent.mockResolvedValue(undefined);
   mockAddTimelineEvent.mockResolvedValue(undefined);
+  mockCreateTimelineEvent.mockResolvedValue(undefined);
+  mockEmitWorkflowNotification.mockResolvedValue(undefined);
 });
 
 // ─── listPacketExports ────────────────────────────────────────────────────────
@@ -243,7 +258,7 @@ describe("generatePacketExport audit events", () => {
 
     await generatePacketExport({ orgId: ORG_ID, packetId: PKT_ID, dealId: DEAL_ID, athleteId: ATH_ID });
 
-    expect(mockAddTimelineEvent).toHaveBeenCalledWith(
+    expect(mockCreateTimelineEvent).toHaveBeenCalledWith(
       expect.objectContaining({ eventType: "EXPORT_GENERATED" }),
     );
   });
@@ -256,7 +271,7 @@ describe("generatePacketExport audit events", () => {
 
     await generatePacketExport({ orgId: ORG_ID, packetId: PKT_ID, dealId: DEAL_ID });
 
-    expect(mockAddTimelineEvent).not.toHaveBeenCalled();
+    expect(mockCreateTimelineEvent).not.toHaveBeenCalled();
   });
 });
 
@@ -281,5 +296,40 @@ describe("getExportDownloadUrl", () => {
     const { url, artifact } = await getExportDownloadUrl(ORG_ID, EA_ID);
     expect(url).toBe("https://signed-url.example.com/export.json");
     expect(artifact.status).toBe("READY");
+  });
+
+  // ── Security: malformed ID rejection ─────────────────────────────────────
+
+  it("throws ValidationError for a non-UUID exportId (malformed input hardening)", async () => {
+    const { ValidationError } = await import("@/lib/errors");
+    await expect(
+      getExportDownloadUrl(ORG_ID, "../../etc/passwd"),
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(mockFindById).not.toHaveBeenCalled();
+  });
+
+  it("throws ValidationError for empty-string exportId", async () => {
+    const { ValidationError } = await import("@/lib/errors");
+    await expect(
+      getExportDownloadUrl(ORG_ID, ""),
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(mockFindById).not.toHaveBeenCalled();
+  });
+
+  it("throws ValidationError for SQL-injection-like exportId", async () => {
+    const { ValidationError } = await import("@/lib/errors");
+    await expect(
+      getExportDownloadUrl(ORG_ID, "'; DROP TABLE export_artifacts; --"),
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(mockFindById).not.toHaveBeenCalled();
+  });
+
+  it("does not query DB when org ID is also malformed", async () => {
+    const { ValidationError } = await import("@/lib/errors");
+    mockRequireOrgAccess.mockResolvedValue({ user: { userId: "u1" } });
+    await expect(
+      getExportDownloadUrl(ORG_ID, "not-a-uuid-at-all"),
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(mockFindById).not.toHaveBeenCalled();
   });
 });

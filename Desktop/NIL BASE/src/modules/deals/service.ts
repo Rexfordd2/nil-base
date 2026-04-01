@@ -14,9 +14,13 @@
 import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError, InvalidTransitionError } from "@/lib/errors";
 import { createAuditEvent, auditStatusChange } from "@/modules/audit";
-import { isValidTransition } from "@/modules/workflow";
+import { isValidTransitionWithConfig } from "@/modules/workflow";
+import { getOrgConfig } from "@/modules/orgs";
 import { canMarkDealReady, canSubmitDeal } from "@/modules/review";
 import { computeCompleteness } from "@/lib/completeness";
+import { createTimelineEvent } from "@/modules/timeline";
+import { emitWorkflowNotification, NOTIFICATION_TYPES } from "@/modules/notifications";
+import { recordMetricEvent } from "@/modules/analytics";
 import {
   findDealsByAthlete,
   findDealById as queryDealById,
@@ -219,6 +223,22 @@ export async function createDeal(input: CreateDealInput): Promise<DealSummary> {
       counterpartyName: row.counterpartyName,
     },
   });
+
+  await createTimelineEvent({
+    orgId: input.orgId,
+    athleteId: row.athleteId,
+    dealId: row.id,
+    actorUserId: ctx.user.userId,
+    eventType: "DEAL_OPENED",
+    note: `Deal opened: ${row.title}`,
+    dedupeKey: `deal.opened:${row.id}`,
+  });
+
+  // Analytics: record INTAKE_STARTED once per deal.
+  void recordMetricEvent(
+    { orgId: input.orgId, dealId: row.id, eventType: "INTAKE_STARTED", occurredAt: row.createdAt },
+    { onlyIfFirst: true },
+  );
 
   return toDealSummary(row);
 }
@@ -525,7 +545,10 @@ export async function transitionDealStatus(
     );
   }
 
-  if (!isValidTransition(fromStatus, toStatus)) {
+  // Use org-level workflow template if available, otherwise system defaults.
+  const orgConfig = await getOrgConfig(orgId).catch(() => null);
+  const template = orgConfig?.workflowTemplate ?? null;
+  if (!isValidTransitionWithConfig(fromStatus, toStatus, template)) {
     throw new InvalidTransitionError(fromStatus, toStatus);
   }
 
@@ -593,6 +616,78 @@ export async function transitionDealStatus(
     toStatus,
   });
 
+  // ── Timeline entry for every meaningful status transition ─────────────────
+
+  const timelineEventType =
+    toStatus === "SUBMITTED" ? "DEAL_SUBMITTED" :
+    toStatus === "REVISED"   ? "DEAL_REVISED"   :
+    toStatus === "CLOSED"    ? "DEAL_CLOSED"     :
+    null;
+
+  if (timelineEventType) {
+    await createTimelineEvent({
+      orgId,
+      athleteId: existing.athleteId,
+      dealId,
+      actorUserId: ctx.user.userId,
+      eventType: timelineEventType,
+      note: `Deal status: ${fromStatus} → ${toStatus}`,
+      dedupeKey: `deal.transition:${dealId}:${fromStatus}:${toStatus}:${Date.now()}`,
+    });
+  }
+
+  // ── Analytics milestone events ────────────────────────────────────────────
+
+  if (toStatus === "READY") {
+    void recordMetricEvent(
+      { orgId, dealId, eventType: "DEAL_REACHED_READY", occurredAt: new Date() },
+      { onlyIfFirst: true },
+    );
+  }
+
+  if (toStatus === "REVISED") {
+    // Not onlyIfFirst — a deal may go through multiple revision cycles.
+    void recordMetricEvent({
+      orgId,
+      dealId,
+      eventType: "DEAL_REVISED_INTERNALLY",
+      occurredAt: new Date(),
+    });
+  }
+
+  // ── Notify relevant parties of status change ──────────────────────────────
+
+  const message = `Deal "${existing.title}" moved to ${toStatus}.`;
+
+  // Notify the assigned reviewer when deal enters REVIEW or NEEDS_INFO.
+  if (existing.assignedReviewerId && (toStatus === "REVIEW" || toStatus === "NEEDS_INFO")) {
+    await emitWorkflowNotification({
+      orgId,
+      recipientUserId: existing.assignedReviewerId,
+      type: NOTIFICATION_TYPES.DEAL_STATUS_CHANGED,
+      message,
+      linkedEntityType: "Deal",
+      linkedEntityId: dealId,
+      dedupeKey: `deal.status.changed:${dealId}:${toStatus}:reviewer`,
+    });
+  }
+
+  // Notify the deal creator when deal advances to READY, SUBMITTED, or CLOSED.
+  if (
+    existing.createdById !== ctx.user.userId &&
+    (toStatus === "READY" || toStatus === "SUBMITTED" || toStatus === "CLOSED")
+  ) {
+    await emitWorkflowNotification({
+      orgId,
+      recipientUserId: existing.createdById,
+      type: NOTIFICATION_TYPES.DEAL_STATUS_CHANGED,
+      message,
+      linkedEntityType: "Deal",
+      linkedEntityId: dealId,
+      dedupeKey: `deal.status.changed:${dealId}:${toStatus}:creator`,
+    });
+  }
+
   return toDealSummary(updated);
 }
 
@@ -626,6 +721,8 @@ export async function createRevisionSnapshot(
   changedByUserId: string,
   changeNote?: string,
 ): Promise<RevisionRecord> {
+  await requireOrgAccess(orgId, "deal:update");
+
   const row = await queryDealById(dealId, orgId);
   if (!row) throw new NotFoundError("Deal", dealId);
 

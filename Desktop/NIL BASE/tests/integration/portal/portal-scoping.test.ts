@@ -28,6 +28,8 @@ const {
   mockCountPending,
   mockCreateAuditEvent,
   mockAddTimelineEvent,
+  mockCreateTimelineEvent,
+  mockEmitWorkflowNotification,
   mockGenerateUploadUrl,
   mockBuildStorageKey,
   mockDbDocumentCreate,
@@ -44,6 +46,8 @@ const {
   mockCountPending: vi.fn(),
   mockCreateAuditEvent: vi.fn(),
   mockAddTimelineEvent: vi.fn(),
+  mockCreateTimelineEvent: vi.fn(),
+  mockEmitWorkflowNotification: vi.fn(),
   mockGenerateUploadUrl: vi.fn(),
   mockBuildStorageKey: vi.fn(),
   mockDbDocumentCreate: vi.fn(),
@@ -74,6 +78,24 @@ vi.mock("@/modules/audit", () => ({
 
 vi.mock("@/modules/timeline", () => ({
   addTimelineEvent: mockAddTimelineEvent,
+  createTimelineEvent: mockCreateTimelineEvent,
+}));
+
+vi.mock("@/modules/notifications", () => ({
+  emitWorkflowNotification: mockEmitWorkflowNotification,
+  NOTIFICATION_TYPES: {
+    "deal.status.changed": "deal.status.changed",
+    "reviewer.assigned": "reviewer.assigned",
+    "risk.issue.created": "risk.issue.created",
+    "risk.issue.resolved": "risk.issue.resolved",
+    "packet.generated": "packet.generated",
+    "export.generated": "export.generated",
+    "export.failed": "export.failed",
+    "athlete.task.created": "athlete.task.created",
+    "athlete.evidence.submitted": "athlete.evidence.submitted",
+    "athlete.action.approved": "athlete.action.approved",
+    "athlete.action.rejected": "athlete.action.rejected",
+  },
 }));
 
 vi.mock("@/lib/storage", () => ({
@@ -85,6 +107,9 @@ vi.mock("@/lib/database", () => ({
   db: {
     deal: { findFirst: mockDbDealFirst, findMany: vi.fn().mockResolvedValue([]) },
     document: { create: mockDbDocumentCreate },
+    // athlete.findFirst is called when emitting notifications to the athlete's portal user.
+    // Return null by default so the notification path is skipped in tests that don't need it.
+    athlete: { findFirst: vi.fn().mockResolvedValue(null) },
   },
   withOrgScope: (orgId: string) => ({ organizationId: orgId }),
 }));
@@ -145,6 +170,8 @@ beforeEach(() => {
   mockRequireAthletePortalContext.mockResolvedValue(portalCtx);
   mockCreateAuditEvent.mockResolvedValue(undefined);
   mockAddTimelineEvent.mockResolvedValue(undefined);
+  mockCreateTimelineEvent.mockResolvedValue(undefined);
+  mockEmitWorkflowNotification.mockResolvedValue(undefined);
 });
 
 // ─── createMissingItemTask ────────────────────────────────────────────────────
@@ -194,6 +221,8 @@ describe("listAthleteTasks", () => {
 
 // ─── submitMissingItemEvidence ────────────────────────────────────────────────
 
+const OTHER_DEAL = "00000000-0000-0000-0000-000000000099";
+
 const evidenceInput = (overrides = {}) => ({
   taskId: TASK_ID,
   dealId: DEAL_ID,
@@ -207,6 +236,16 @@ describe("submitMissingItemEvidence", () => {
   it("throws ForbiddenError when task athleteId does not match portal context", async () => {
     mockFindPortalTask.mockResolvedValue(makeTask({ athleteId: OTHER_ATH }));
     await expect(submitMissingItemEvidence(ORG_ID, evidenceInput())).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("throws ForbiddenError when task dealId does not match the submitted dealId", async () => {
+    // Task is for DEAL_ID but caller passes OTHER_DEAL — should be rejected.
+    mockFindPortalTask.mockResolvedValue(makeTask({ dealId: DEAL_ID }));
+    await expect(
+      submitMissingItemEvidence(ORG_ID, evidenceInput({ dealId: OTHER_DEAL })),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    // Document must not be created for the wrong deal.
+    expect(mockDbDocumentCreate).not.toHaveBeenCalled();
   });
 
   it("throws NotFoundError when task does not exist", async () => {
@@ -252,7 +291,7 @@ describe("submitMissingItemEvidence", () => {
     expect(mockCreateAuditEvent).toHaveBeenCalledWith(
       expect.objectContaining({ action: "portal.evidence.submitted" }),
     );
-    expect(mockAddTimelineEvent).toHaveBeenCalledWith(
+    expect(mockCreateTimelineEvent).toHaveBeenCalledWith(
       expect.objectContaining({ eventType: "EVIDENCE_SUBMITTED" }),
     );
   });
@@ -285,7 +324,7 @@ describe("approveAthleteAction", () => {
     expect(mockCreateAuditEvent).toHaveBeenCalledWith(
       expect.objectContaining({ action: "portal.action.approved" }),
     );
-    expect(mockAddTimelineEvent).toHaveBeenCalledWith(
+    expect(mockCreateTimelineEvent).toHaveBeenCalledWith(
       expect.objectContaining({ eventType: "ACTION_APPROVED" }),
     );
   });
@@ -319,7 +358,7 @@ describe("rejectAthleteSubmission", () => {
     expect(mockCreateAuditEvent).toHaveBeenCalledWith(
       expect.objectContaining({ action: "portal.evidence.rejected" }),
     );
-    expect(mockAddTimelineEvent).toHaveBeenCalledWith(
+    expect(mockCreateTimelineEvent).toHaveBeenCalledWith(
       expect.objectContaining({ eventType: "SUBMISSION_REJECTED" }),
     );
   });

@@ -84,3 +84,60 @@ export interface ActiveOrgContext {
   orgType: OrgType;
   role: OrgRole;
 }
+
+// ─── Org Config ───────────────────────────────────────────────────────────────
+
+import type { DealStatus } from "@prisma/client";
+
+/** Rule flags that control when a deal can advance through review gates. */
+export interface OrgReviewRules {
+  /**
+   * When true (default), any OPEN or NEEDS_REVIEW risk issue blocks transition to READY.
+   * When false, only HIGH/CRITICAL severity open issues block READY.
+   */
+  blockReadyOnAnyOpenIssue: boolean;
+  /**
+   * When true (default), any open issue blocks SUBMITTED.
+   * When false, only CRITICAL severity open issues block SUBMITTED.
+   */
+  blockSubmitOnHighCriticalOnly: boolean;
+}
+
+export interface OrgIssueTypeEntry {
+  code: string;
+  label: string;
+  defaultSeverity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+}
+
+/** Org-level workflow template: partial override of allowed state transitions. */
+export interface OrgWorkflowTemplate {
+  /** Only transitions listed here replace the system defaults. Unlisted statuses keep defaults. */
+  overrideTransitions?: Partial<Record<DealStatus, DealStatus[]>>;
+}
+
+export interface OrgConfigRecord {
+  id: string;
+  organizationId: string;
+  reviewRules: OrgReviewRules;
+  issueTypesCatalog: OrgIssueTypeEntry[];
+  workflowTemplate: OrgWorkflowTemplate;
+  updatedAt: Date;
+}
+
+export interface SetOrgReviewRulesInput {
+  orgId: string;
+  rules: Partial<OrgReviewRules>;
+  actorUserId: string;
+}
+
+export interface SetOrgIssueTypeCatalogInput {
+  orgId: string;
+  catalog: OrgIssueTypeEntry[];
+  actorUserId: string;
+}
+
+export interface SetOrgWorkflowTemplateInput {
+  orgId: string;
+  template: OrgWorkflowTemplate;
+  actorUserId: string;
+}

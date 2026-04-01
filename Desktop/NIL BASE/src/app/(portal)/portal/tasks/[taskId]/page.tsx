@@ -10,7 +10,7 @@
  */
 "use client";
 
-import { useState, useTransition } from "react";
+import { use, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { submitMissingItemEvidenceAction, approveAthleteActionAction } from "@/modules/portal/actions";
 
@@ -23,8 +23,14 @@ const ALLOWED_TYPES = [
   "image/png",
 ];
 
-export default function TaskDetailPage({ params }: { params: { taskId: string } }) {
-  const { taskId } = params;
+type PageProps = {
+  params: Promise<{
+    taskId: string;
+  }>;
+};
+
+export default function TaskDetailPage({ params }: PageProps) {
+  const { taskId } = use(params);
   const searchParams = useSearchParams();
   const orgId = searchParams.get("orgId") ?? "";
   const dealId = searchParams.get("dealId") ?? "";

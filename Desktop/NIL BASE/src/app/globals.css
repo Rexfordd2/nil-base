@@ -1,3 +1,163 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --nb-font-body: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --nb-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    --nb-font-size-xs: 12px;
+    --nb-font-size-sm: 13px;
+    --nb-font-size-md: 14px;
+    --nb-font-size-lg: 18px;
+    --nb-tracking-kicker: 0.14em;
+
+    --nb-space-1: 4px;
+    --nb-space-2: 8px;
+    --nb-space-3: 12px;
+    --nb-space-4: 16px;
+    --nb-space-5: 20px;
+    --nb-space-6: 24px;
+
+    --nb-radius-sm: 6px;
+    --nb-radius-md: 10px;
+    --nb-radius-lg: 14px;
+
+    --nb-shadow-panel: 0 0 0 1px rgba(148, 163, 184, 0.06), 0 6px 16px rgba(2, 6, 23, 0.35);
+    --nb-shadow-lift: 0 10px 24px rgba(2, 6, 23, 0.45);
+
+    --nb-border-subtle: rgba(148, 163, 184, 0.16);
+    --nb-border-strong: rgba(148, 163, 184, 0.28);
+
+    --nb-color-shell-canvas: #020617;
+    --nb-color-shell-panel: #0f172a;
+    --nb-color-shell-panel-muted: #111827;
+    --nb-color-shell-border: #1e293b;
+    --nb-color-shell-text: #f8fafc;
+    --nb-color-shell-text-muted: #94a3b8;
+
+    --nb-color-doc-canvas: #f8f4ec;
+    --nb-color-doc-panel: #fffdf8;
+    --nb-color-doc-border: #e7e1d5;
+    --nb-color-doc-text: #1f2937;
+    --nb-color-doc-text-muted: #6b7280;
+
+    --nb-color-status-success: #22c55e;
+    --nb-color-status-warning: #f59e0b;
+    --nb-color-status-danger: #f43f5e;
+    --nb-color-status-neutral: #64748b;
+    --nb-color-status-info: #0ea5e9;
+  }
+
+  body {
+    @apply bg-slate-950 text-slate-100 antialiased;
+    font-family: var(--nb-font-body);
+    font-size: var(--nb-font-size-md);
+  }
+}
+
+@layer components {
+  .nb-panel {
+    border-radius: var(--nb-radius-lg);
+    border: 1px solid color-mix(in srgb, var(--nb-border-subtle) 85%, #1e293b 15%);
+    background: color-mix(in srgb, var(--nb-color-shell-panel) 93%, transparent);
+    box-shadow:
+      inset 0 1px 0 rgba(248, 250, 252, 0.02),
+      0 0 0 1px rgba(15, 23, 42, 0.35),
+      var(--nb-shadow-panel);
+    @apply p-4 backdrop-blur-md;
+  }
+
+  .nb-panel-muted {
+    border-radius: var(--nb-radius-md);
+    border: 1px solid var(--nb-border-subtle);
+    background: color-mix(in srgb, var(--nb-color-shell-panel-muted) 65%, transparent);
+  }
+
+  .nb-kicker {
+    @apply text-[10px] font-semibold uppercase text-slate-400;
+    letter-spacing: var(--nb-tracking-kicker);
+  }
+
+  .nb-mono {
+    @apply text-[11px] tracking-[0.12em] text-slate-400;
+    font-family: var(--nb-font-mono);
+  }
+
+  .nb-status-chip {
+    @apply inline-flex items-center rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase;
+    letter-spacing: 0.1em;
+    line-height: 1;
+    box-shadow: inset 0 1px 0 rgba(248, 250, 252, 0.06);
+    transition:
+      border-color 120ms ease,
+      color 120ms ease,
+      background-color 120ms ease,
+      box-shadow 120ms ease;
+  }
+
+  .nb-status-neutral {
+    @apply border-slate-600/80 bg-slate-900 text-slate-300;
+  }
+
+  .nb-status-info {
+    @apply border-sky-500/80 bg-sky-950/50 text-sky-200;
+  }
+
+  .nb-status-success {
+    @apply border-emerald-500/80 bg-emerald-950/50 text-emerald-200;
+  }
+
+  .nb-status-warning {
+    @apply border-amber-500/80 bg-amber-950/50 text-amber-200;
+  }
+
+  .nb-status-danger {
+    @apply border-red-500/80 bg-red-950/55 text-red-200;
+  }
+
+  .nb-tabs {
+    @apply inline-flex rounded-md border border-slate-800 bg-slate-900/70 p-1;
+    gap: 4px;
+  }
+
+  .nb-tab {
+    @apply inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-slate-300 transition;
+  }
+
+  .nb-tab:hover {
+    @apply bg-slate-800/70 text-slate-100;
+  }
+
+  .nb-tab-active {
+    @apply bg-slate-100 text-slate-900;
+  }
+
+  .nb-tab-badge {
+    @apply rounded border border-slate-700 px-1.5 py-0 text-[10px] leading-4;
+  }
+
+  .nb-empty-state {
+    @apply rounded-lg border border-dashed border-slate-700/80 bg-slate-900/40 px-6 py-10 text-center;
+  }
+
+  .nb-timeline-dot {
+    @apply mt-1 inline-flex h-2.5 w-2.5 shrink-0 rounded-full border;
+  }
+
+  .nb-side-panel {
+    @apply rounded-xl border border-slate-800/70 bg-slate-950/70 p-4 shadow-sm;
+    box-shadow: var(--nb-shadow-panel);
+  }
+
+  .nb-paper {
+    border-radius: var(--nb-radius-lg);
+    background: var(--nb-color-doc-panel);
+    border: 1px solid var(--nb-color-doc-border);
+    color: var(--nb-color-doc-text);
+    box-shadow: var(--nb-shadow-panel);
+    @apply p-5;
+  }
+}

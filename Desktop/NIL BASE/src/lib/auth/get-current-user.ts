@@ -8,9 +8,10 @@
  * Callers that require authentication should use requireAuthenticatedContext() instead,
  * which throws UnauthenticatedError instead of returning null.
  */
-import { auth } from "@clerk/nextjs/server";
+import { auth, currentUser } from "@clerk/nextjs/server";
 import { db } from "@/lib/database";
 import type { AuthUser } from "./types";
+import { upsertUserFromClerk } from "@/modules/users-and-membership";
 
 export async function getCurrentUser(): Promise<AuthUser | null> {
   const { userId: clerkUserId } = await auth();
@@ -31,7 +32,36 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
   });
 
   if (!user) {
-    return null;
+    // Local/dev fallback: if webhook sync has not run yet, hydrate
+    // a minimal internal user record from Clerk to unblock onboarding.
+    const clerkUser = await currentUser();
+
+    if (!clerkUser) {
+      return null;
+    }
+
+    const primaryEmail = clerkUser.emailAddresses.find(
+      (email) => email.id === clerkUser.primaryEmailAddressId,
+    )?.emailAddress;
+
+    if (!primaryEmail) {
+      return null;
+    }
+
+    const hydrated = await upsertUserFromClerk({
+      clerkUserId,
+      email: primaryEmail,
+      name: [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(" "),
+      mfaEnabled: false,
+    });
+
+    return {
+      userId: hydrated.id,
+      clerkUserId: hydrated.clerkUserId,
+      email: hydrated.email,
+      name: hydrated.name,
+      activeOrganizationId: hydrated.activeOrganizationId,
+    };
   }
 
   return {

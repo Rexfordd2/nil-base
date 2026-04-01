@@ -6,7 +6,7 @@
  * Every read query MUST include organizationId in the WHERE clause.
  */
 import { db } from "@/lib/database";
-import type { Prisma } from "@/generated/prisma";
+import type { Prisma } from "@prisma/client";
 
 export async function insertAuditEvent(data: {
   organizationId: string;

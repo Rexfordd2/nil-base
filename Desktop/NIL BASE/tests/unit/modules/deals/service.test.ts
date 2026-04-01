@@ -44,10 +44,8 @@ vi.mock("@/modules/audit", () => ({
 }));
 
 // ── Workflow mock ─────────────────────────────────────────────────────────────
-vi.mock("@/modules/workflow", () => ({
-  isValidTransition: vi.fn(),
-  getAllowedNextStatuses: vi.fn(),
-  VALID_TRANSITIONS: {
+vi.mock("@/modules/workflow", () => {
+  const TRANSITIONS: Record<string, string[]> = {
     DRAFT: ["REVIEW"],
     REVIEW: ["NEEDS_INFO", "READY"],
     NEEDS_INFO: ["REVIEW"],
@@ -55,8 +53,17 @@ vi.mock("@/modules/workflow", () => ({
     SUBMITTED: ["REVISED", "CLOSED"],
     REVISED: ["REVIEW"],
     CLOSED: [],
-  },
-}));
+  };
+  return {
+    isValidTransition: vi.fn((from: string, to: string) => TRANSITIONS[from]?.includes(to) ?? false),
+    // deals/service.ts calls isValidTransitionWithConfig (the config-aware version).
+    // Default implementation mirrors the static table so tests without explicit overrides
+    // get realistic structural validation.
+    isValidTransitionWithConfig: vi.fn((from: string, to: string) => TRANSITIONS[from]?.includes(to) ?? false),
+    getAllowedNextStatuses: vi.fn(),
+    VALID_TRANSITIONS: TRANSITIONS,
+  };
+});
 
 // ── Review mock ───────────────────────────────────────────────────────────────
 vi.mock("@/modules/review", () => ({

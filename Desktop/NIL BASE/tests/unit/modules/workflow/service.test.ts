@@ -5,7 +5,12 @@
  * and allowed-next-statuses helper.
  */
 import { describe, it, expect } from "vitest";
-import { isValidTransition, getAllowedNextStatuses } from "@/modules/workflow/service";
+import {
+  isValidTransition,
+  getAllowedNextStatuses,
+  isValidTransitionWithConfig,
+  getAllowedNextStatusesWithConfig,
+} from "@/modules/workflow/service";
 
 describe("isValidTransition", () => {
   it("allows DRAFT → REVIEW", () => {
@@ -80,5 +85,63 @@ describe("getAllowedNextStatuses", () => {
 
   it("returns [REVISED, CLOSED] for SUBMITTED", () => {
     expect(getAllowedNextStatuses("SUBMITTED")).toEqual(["REVISED", "CLOSED"]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+describe("isValidTransitionWithConfig — org template overrides", () => {
+  it("falls back to system defaults when template is null", () => {
+    expect(isValidTransitionWithConfig("DRAFT", "REVIEW", null)).toBe(true);
+    expect(isValidTransitionWithConfig("DRAFT", "SUBMITTED", null)).toBe(false);
+  });
+
+  it("falls back to system defaults when template has no overrideTransitions", () => {
+    expect(isValidTransitionWithConfig("REVIEW", "READY", {})).toBe(true);
+    expect(isValidTransitionWithConfig("DRAFT", "READY", {})).toBe(false);
+  });
+
+  it("applies an org template override that allows a normally-blocked transition", () => {
+    // Template: allow DRAFT → READY (skipping REVIEW) for a simplified org flow.
+    const template = { overrideTransitions: { DRAFT: ["REVIEW", "READY"] as const } };
+    expect(isValidTransitionWithConfig("DRAFT", "READY", template as never)).toBe(true);
+    // REVIEW still works per template
+    expect(isValidTransitionWithConfig("DRAFT", "REVIEW", template as never)).toBe(true);
+  });
+
+  it("applies an org template override that restricts a normally-allowed transition", () => {
+    // Template: REVIEW can only go to READY (not NEEDS_INFO).
+    const template = { overrideTransitions: { REVIEW: ["READY"] as const } };
+    expect(isValidTransitionWithConfig("REVIEW", "READY", template as never)).toBe(true);
+    expect(isValidTransitionWithConfig("REVIEW", "NEEDS_INFO", template as never)).toBe(false);
+    // Unrelated transitions remain at system defaults
+    expect(isValidTransitionWithConfig("DRAFT", "REVIEW", template as never)).toBe(true);
+  });
+
+  it("ignores override keys that are not valid DealStatus values", () => {
+    const template = { overrideTransitions: { BOGUS_STATUS: ["REVIEW"] } };
+    // System defaults should still apply
+    expect(isValidTransitionWithConfig("DRAFT", "REVIEW", template as never)).toBe(true);
+    expect(isValidTransitionWithConfig("DRAFT", "SUBMITTED", template as never)).toBe(false);
+  });
+
+  it("treats CLOSED as terminal regardless of template", () => {
+    const template = { overrideTransitions: {} };
+    expect(isValidTransitionWithConfig("CLOSED", "REVIEW", template)).toBe(false);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+describe("getAllowedNextStatusesWithConfig", () => {
+  it("returns system defaults when no template", () => {
+    expect(getAllowedNextStatusesWithConfig("DRAFT", null)).toEqual(["REVIEW"]);
+  });
+
+  it("returns overridden transitions when template is set", () => {
+    const template = { overrideTransitions: { DRAFT: ["REVIEW", "READY"] as const } };
+    expect(getAllowedNextStatusesWithConfig("DRAFT", template as never)).toEqual(["REVIEW", "READY"]);
+  });
+
+  it("returns empty array for CLOSED even with empty template", () => {
+    expect(getAllowedNextStatusesWithConfig("CLOSED", {})).toEqual([]);
   });
 });

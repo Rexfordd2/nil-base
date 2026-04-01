@@ -8,7 +8,7 @@ import type {
   DealCategory,
   DealSourceTag,
   CompensationStructure,
-} from "@/generated/prisma";
+} from "@prisma/client";
 
 // ─── Deal reads ───────────────────────────────────────────────────────────────
 

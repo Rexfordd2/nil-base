@@ -12,6 +12,7 @@ import { notFound, redirect } from "next/navigation";
 import { requireActiveOrganization } from "@/modules/orgs";
 import { getAthleteById } from "@/modules/athletes";
 import { getDealById, runCompletenessCheck } from "@/modules/deals";
+import { listTimelineEventsForDeal } from "@/modules/timeline";
 import {
   addDealPartyAction,
   addDeliverableAction,
@@ -34,6 +35,8 @@ import { canPerform } from "@/lib/permissions";
 import { getAllowedNextStatuses } from "@/modules/workflow";
 import { COMPLETENESS_ISSUE_LABELS } from "@/lib/completeness";
 import { getLatestPacketForDeal, canGeneratePacket } from "@/modules/packet-builder";
+import { listAiSuggestionsForDealAction, acceptAiSuggestionAction, rejectAiSuggestionAction } from "@/modules/ai-assist/actions";
+import type { AiSuggestionRecord } from "@/modules/ai-assist/types";
 
 // ─── Display maps ─────────────────────────────────────────────────────────────
 
@@ -132,7 +135,7 @@ export default async function DealDetailPage({
   const deal = await getDealById(orgCtx.orgId, dealId);
   if (!deal) notFound();
 
-  const [completeness, reviewState, members, gateReady, gateSubmit, latestPacket, packetGate] =
+  const [completeness, reviewState, members, gateReady, gateSubmit, latestPacket, packetGate, timelineEvents, aiSuggestions] =
     await Promise.all([
       runCompletenessCheck(orgCtx.orgId, dealId),
       getDealReviewState(orgCtx.orgId, dealId),
@@ -141,6 +144,8 @@ export default async function DealDetailPage({
       canSubmitDeal(orgCtx.orgId, dealId),
       getLatestPacketForDeal(orgCtx.orgId, dealId),
       canGeneratePacket(orgCtx.orgId, dealId),
+      listTimelineEventsForDeal(orgCtx.orgId, dealId),
+      listAiSuggestionsForDealAction(orgCtx.orgId, dealId).catch(() => [] as AiSuggestionRecord[]),
     ]);
 
   const canUpdate = canPerform(orgCtx.role, "deal:update");
@@ -528,6 +533,157 @@ export default async function DealDetailPage({
         )}
       </div>
 
+      {/* AI suggestions */}
+      {aiSuggestions.length > 0 && (
+        <div className="rounded-lg border bg-white p-6">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-gray-900">AI suggestions</h2>
+            <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700">
+              {aiSuggestions.filter((s) => s.status === "PENDING_REVIEW").length} pending review
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-gray-500">
+            AI-extracted terms, clauses, and flags. All output must be reviewed before use.
+          </p>
+          {(["RED_FLAG", "KEY_TERM", "CLAUSE_EXTRACTION", "FOLLOW_UP_QUESTION", "PACKET_SUMMARY"] as const).map(
+            (kind) => {
+              const group = aiSuggestions.filter((s) => s.kind === kind);
+              if (group.length === 0) return null;
+              const kindLabel: Record<string, string> = {
+                RED_FLAG: "Red Flags",
+                KEY_TERM: "Key Terms",
+                CLAUSE_EXTRACTION: "Clauses",
+                FOLLOW_UP_QUESTION: "Follow-up Questions",
+                PACKET_SUMMARY: "Packet Summary",
+              };
+              return (
+                <div key={kind} className="mt-4">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                    {kindLabel[kind]}
+                  </h3>
+                  <ul className="mt-2 divide-y divide-gray-100">
+                    {group.map((s) => (
+                      <li key={s.id} className="py-3 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-gray-900">{s.label}</span>
+                          {s.status === "PENDING_REVIEW" && (
+                            <span className="rounded bg-blue-100 px-1.5 py-0.5 text-xs font-medium text-blue-700">
+                              Pending review
+                            </span>
+                          )}
+                          {s.status === "ACCEPTED" && (
+                            <span className="rounded bg-green-100 px-1.5 py-0.5 text-xs font-medium text-green-700">
+                              Accepted
+                            </span>
+                          )}
+                          {s.status === "EDITED" && (
+                            <span className="rounded bg-teal-100 px-1.5 py-0.5 text-xs font-medium text-teal-700">
+                              Accepted (edited)
+                            </span>
+                          )}
+                          {s.status === "REJECTED" && (
+                            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-500">
+                              Rejected
+                            </span>
+                          )}
+                          <span className="rounded bg-gray-50 px-1.5 py-0.5 text-xs text-gray-400">
+                            AI
+                          </span>
+                        </div>
+                        <p className="text-sm text-gray-700">{s.editedContent ?? s.content}</p>
+                        {s.sourceSnippet && (
+                          <blockquote className="mt-1 border-l-2 border-blue-200 pl-3 text-xs italic text-gray-500">
+                            &ldquo;{s.sourceSnippet}&rdquo;
+                          </blockquote>
+                        )}
+                        {s.reviewerNote && (
+                          <p className="text-xs text-gray-500">
+                            <span className="font-medium">Reviewer note:</span> {s.reviewerNote}
+                          </p>
+                        )}
+                        {/* Reviewer controls — only for pending suggestions */}
+                        {canReview && s.status === "PENDING_REVIEW" && (
+                          <div className="flex flex-wrap gap-3 pt-1">
+                            <form
+                              action={async () => {
+                                "use server";
+                                await acceptAiSuggestionAction(orgCtx.orgId, s.id);
+                                redirect(`/dashboard/athletes/${athleteId}/deals/${dealId}`);
+                              }}
+                            >
+                              <button
+                                type="submit"
+                                className="rounded-md bg-green-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-green-800"
+                              >
+                                Accept
+                              </button>
+                            </form>
+                            <details>
+                              <summary className="cursor-pointer text-xs font-medium text-teal-700 hover:text-teal-900">
+                                Accept with edit
+                              </summary>
+                              <form
+                                action={async (fd) => {
+                                  "use server";
+                                  const edited = fd.get("editedContent") as string | null;
+                                  await acceptAiSuggestionAction(orgCtx.orgId, s.id, edited ?? undefined);
+                                  redirect(`/dashboard/athletes/${athleteId}/deals/${dealId}`);
+                                }}
+                                className="mt-2 space-y-2"
+                              >
+                                <textarea
+                                  name="editedContent"
+                                  rows={3}
+                                  defaultValue={s.content}
+                                  className="block w-full rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-900 focus:outline-none"
+                                />
+                                <button
+                                  type="submit"
+                                  className="rounded-md bg-teal-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-teal-800"
+                                >
+                                  Accept edited version
+                                </button>
+                              </form>
+                            </details>
+                            <details>
+                              <summary className="cursor-pointer text-xs font-medium text-gray-500 hover:text-gray-700">
+                                Reject
+                              </summary>
+                              <form
+                                action={async (fd) => {
+                                  "use server";
+                                  const note = fd.get("reviewerNote") as string | null;
+                                  await rejectAiSuggestionAction(orgCtx.orgId, s.id, note ?? undefined);
+                                  redirect(`/dashboard/athletes/${athleteId}/deals/${dealId}`);
+                                }}
+                                className="mt-2 space-y-2"
+                              >
+                                <input
+                                  name="reviewerNote"
+                                  type="text"
+                                  placeholder="Reason for rejection (optional)"
+                                  className="block w-full rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-gray-900 focus:outline-none"
+                                />
+                                <button
+                                  type="submit"
+                                  className="rounded-md border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                                >
+                                  Reject suggestion
+                                </button>
+                              </form>
+                            </details>
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            },
+          )}
+        </div>
+      )}
+
       {/* Deal parties */}
       <div className="rounded-lg border bg-white p-6">
         <h2 className="text-base font-semibold text-gray-900">Deal parties</h2>
@@ -828,6 +984,39 @@ export default async function DealDetailPage({
           </form>
         </div>
       )}
+
+      {/* Deal timeline */}
+      <div className="rounded-lg border bg-white p-6">
+        <h2 className="text-base font-semibold text-gray-900">Activity timeline</h2>
+        {timelineEvents.length === 0 ? (
+          <p className="mt-3 text-sm text-gray-500">No timeline events yet.</p>
+        ) : (
+          <ol className="mt-4 space-y-3">
+            {timelineEvents.map((evt) => (
+              <li key={evt.id} className="flex gap-3 text-sm">
+                <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full bg-gray-300 ring-2 ring-white" />
+                <div>
+                  <p className="font-medium text-gray-900">
+                    {evt.eventType.replace(/_/g, " ")}
+                  </p>
+                  {evt.note && (
+                    <p className="text-gray-600">{evt.note}</p>
+                  )}
+                  <p className="text-xs text-gray-400">
+                    {evt.occurredAt.toLocaleDateString("en-US", {
+                      year: "numeric",
+                      month: "short",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
 
       {/* Footer links */}
       <div className="flex gap-6 text-sm text-gray-500">

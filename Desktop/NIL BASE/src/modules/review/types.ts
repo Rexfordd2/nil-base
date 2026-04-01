@@ -68,6 +68,12 @@ export interface RiskIssueRecord {
   /** Next-step instructions (stored in RiskIssue.note per schema). */
   note: string | null;
   resolutionNote: string | null;
+  /** True when this issue was created from an accepted AI suggestion. */
+  aiGenerated: boolean;
+  /** Quoted source text from the original document (present when aiGenerated is true). */
+  sourceSnippet: string | null;
+  /** ID of the AiSuggestion that produced this issue (soft reference). */
+  aiSuggestionId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }

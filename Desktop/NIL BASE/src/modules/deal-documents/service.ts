@@ -13,12 +13,15 @@ import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { auditFileUpload, createAuditEvent } from "@/modules/audit";
 import { buildStorageKey, generateUploadUrl, generateDownloadUrl } from "@/lib/storage";
+import { enqueueJob, JOB_NAMES } from "@/lib/jobs";
 import {
   insertDocument,
   findDocumentById,
   findDocumentsByDeal,
   findDocumentsByAthlete,
+  findDealByIdScoped,
   linkDocumentToDeal,
+  updateDocumentExtractionStatus,
 } from "./queries";
 import { requestUploadUrlSchema, linkDocumentSchema } from "./validators";
 import type { CreateDocumentInput, DocumentRecord, UploadUrlResult } from "./types";
@@ -128,6 +131,34 @@ export async function confirmUpload(
   const doc = await findDocumentById(documentId, orgId);
   if (!doc) throw new NotFoundError("Document", documentId);
 
+  // Enqueue AI extraction when the document is attached to a deal.
+  // Failures are non-blocking: the upload is confirmed regardless and the
+  // document status remains PENDING so it can be retried.
+  if (doc.dealId) {
+    try {
+      await updateDocumentExtractionStatus(documentId, orgId, "PROCESSING");
+      await enqueueJob(JOB_NAMES.DOCUMENT_EXTRACT, {
+        documentId,
+        dealId: doc.dealId,
+        orgId,
+      });
+    } catch (enqueueErr) {
+      console.error("[deal-documents] failed to enqueue extraction job", {
+        documentId,
+        error: String(enqueueErr),
+      });
+      // Reset to PENDING so operator knows extraction hasn't run.
+      await updateDocumentExtractionStatus(documentId, orgId, "PENDING").catch(
+        (resetErr: unknown) => {
+          console.error("[deal-documents] failed to reset extraction status to PENDING", {
+            documentId,
+            error: String(resetErr),
+          });
+        },
+      );
+    }
+  }
+
   return toDocumentRecord(doc);
 }
 
@@ -161,6 +192,11 @@ export async function attachDocumentToDeal(
 
   const doc = await findDocumentById(documentId, orgId);
   if (!doc) throw new NotFoundError("Document", documentId);
+
+  // Verify the target deal exists and belongs to this org before mutating.
+  // Without this check a caller could link documents to another org's deal.
+  const deal = await findDealByIdScoped(parsed.data.dealId, orgId);
+  if (!deal) throw new NotFoundError("Deal", parsed.data.dealId);
 
   const linked = await linkDocumentToDeal(documentId, dealId, orgId);
 

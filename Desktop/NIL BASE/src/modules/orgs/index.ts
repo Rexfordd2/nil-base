@@ -16,6 +16,10 @@ export {
   setActiveOrganizationForUser,
   syncOrgFromClerkWebhook,
   getOrgById,
+  getOrgConfig,
+  setOrgReviewRules,
+  setOrgIssueTypeCatalog,
+  setOrgWorkflowTemplate,
 } from "./service";
 
 export type {
@@ -28,4 +32,11 @@ export type {
   ChangeMembershipRoleInput,
   SetActiveOrgInput,
   OrgType,
+  OrgConfigRecord,
+  OrgReviewRules,
+  OrgIssueTypeEntry,
+  OrgWorkflowTemplate,
+  SetOrgReviewRulesInput,
+  SetOrgIssueTypeCatalogInput,
+  SetOrgWorkflowTemplateInput,
 } from "./types";

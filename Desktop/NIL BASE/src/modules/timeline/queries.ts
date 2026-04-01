@@ -4,6 +4,18 @@
  */
 import { db } from "@/lib/database";
 
+const SELECT_TIMELINE_EVENT = {
+  id: true,
+  organizationId: true,
+  athleteId: true,
+  dealId: true,
+  actorUserId: true,
+  eventType: true,
+  note: true,
+  occurredAt: true,
+  createdAt: true,
+} as const;
+
 export async function insertTimelineEvent(data: {
   organizationId: string;
   athleteId: string;
@@ -12,6 +24,7 @@ export async function insertTimelineEvent(data: {
   eventType: string;
   note?: string | null;
   occurredAt?: Date;
+  dedupeKey?: string | null;
 }) {
   return db.timelineEvent.create({
     data: {
@@ -22,18 +35,19 @@ export async function insertTimelineEvent(data: {
       eventType: data.eventType as Parameters<typeof db.timelineEvent.create>[0]["data"]["eventType"],
       note: data.note ?? null,
       occurredAt: data.occurredAt ?? new Date(),
+      dedupeKey: data.dedupeKey ?? null,
     },
-    select: {
-      id: true,
-      organizationId: true,
-      athleteId: true,
-      dealId: true,
-      actorUserId: true,
-      eventType: true,
-      note: true,
-      occurredAt: true,
-      createdAt: true,
-    },
+    select: SELECT_TIMELINE_EVENT,
+  });
+}
+
+export async function findTimelineEventByDedupeKey(
+  dedupeKey: string,
+  organizationId: string,
+): Promise<{ id: string } | null> {
+  return db.timelineEvent.findFirst({
+    where: { dedupeKey, organizationId },
+    select: { id: true },
   });
 }
 
@@ -44,17 +58,7 @@ export async function findTimelineEventsByAthlete(
 ) {
   return db.timelineEvent.findMany({
     where: { athleteId, organizationId },
-    select: {
-      id: true,
-      organizationId: true,
-      athleteId: true,
-      dealId: true,
-      actorUserId: true,
-      eventType: true,
-      note: true,
-      occurredAt: true,
-      createdAt: true,
-    },
+    select: SELECT_TIMELINE_EVENT,
     orderBy: { occurredAt: "desc" },
     take: limit,
   });
@@ -67,17 +71,7 @@ export async function findTimelineEventsByDeal(
 ) {
   return db.timelineEvent.findMany({
     where: { dealId, organizationId },
-    select: {
-      id: true,
-      organizationId: true,
-      athleteId: true,
-      dealId: true,
-      actorUserId: true,
-      eventType: true,
-      note: true,
-      occurredAt: true,
-      createdAt: true,
-    },
+    select: SELECT_TIMELINE_EVENT,
     orderBy: { occurredAt: "desc" },
     take: limit,
   });

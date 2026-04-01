@@ -180,15 +180,18 @@ Before opening a PR, every feature slice must satisfy all of the following:
 | `DATABASE_URL` | web + worker | Railway (production), `.env.local` (dev) |
 | `CLERK_SECRET_KEY` | web | Railway, `.env.local` |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | web (client) | Railway, `.env.local` |
+| `NEXT_PUBLIC_APP_URL` | web (server actions) | Railway, `.env.local` |
 | `CLERK_WEBHOOK_SECRET` | web | Railway, `.env.local` |
 | `S3_BUCKET` | web + worker | Railway, `.env.local` |
 | `S3_REGION` | web + worker | Railway, `.env.local` |
 | `S3_ENDPOINT` | web + worker | Railway (if using R2/MinIO), `.env.local` |
 | `AWS_ACCESS_KEY_ID` | web + worker | Railway, `.env.local` |
 | `AWS_SECRET_ACCESS_KEY` | web + worker | Railway, `.env.local` |
-| `OPENAI_API_KEY` (or equivalent) | worker only | Railway, `.env.local` |
+| `OPENAI_API_KEY` | worker only | Railway, `.env.local` |
+| `ANTHROPIC_API_KEY` | worker (optional fallback) | Railway, `.env.local` |
 
 **Never commit `.env.local`.** An `.env.example` file with placeholder values is committed to the repo.
+For local development, `.env.local` is the single env source used by web, Prisma scripts, and worker scripts.
 
 ---
 
@@ -200,13 +203,13 @@ npm install
 
 # 2. Copy environment template
 cp .env.example .env.local
-# Fill in CLERK and DATABASE_URL values
+# Fill all required values before running build/migrate/start/worker
 
 # 3. Start local Postgres and MinIO via Docker Compose
 docker compose up -d
 
 # 4. Run Prisma migrations
-npx prisma migrate dev
+npm run db:migrate
 
 # 5. Start the web process
 npm run dev
@@ -214,6 +217,9 @@ npm run dev
 # 6. In a separate terminal, start the worker
 npm run worker
 ```
+
+`npm run db:*` and `npm run worker` load `.env.local` automatically when present via
+`scripts/run-with-optional-local-env.mjs`.
 
 ---
 

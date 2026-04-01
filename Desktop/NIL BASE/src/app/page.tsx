@@ -1,26 +1,21 @@
-/**
- * Root page — resolves auth + org state and redirects to the correct location.
- *
- * Routing rules (in order):
- *   1. No Clerk session → /sign-in  (handled by middleware, this is a fallback)
- *   2. Clerk session but no internal User record → /onboarding  (webhook may be pending)
- *   3. Internal user with no org memberships → /onboarding
- *   4. Internal user with memberships but no active org selected → /select-organization
- *   5. Internal user with an active org and valid membership → /dashboard
- *
- * No silent defaulting to the first org. Rule 4 is always enforced.
- */
 import { redirect } from "next/navigation";
+import { auth } from "@clerk/nextjs/server";
+import { SalesLandingPage } from "@/components/sales/sales-landing-page";
 import { getCurrentUser } from "@/lib/auth/get-current-user";
 import { listMembershipsForUser } from "@/modules/users-and-membership";
 import { getMembershipForOrg } from "@/modules/users-and-membership";
 
 export default async function RootPage() {
+  const { userId: clerkUserId } = await auth();
+  if (!clerkUserId) {
+    return <MarketingLandingPage />;
+  }
+
   const user = await getCurrentUser();
 
-  // Middleware should have redirected unauthenticated users, but handle gracefully.
+  // Clerk user exists but internal user sync is pending.
   if (!user) {
-    redirect("/sign-in");
+    redirect("/onboarding");
   }
 
   const memberships = await listMembershipsForUser(user.userId);
@@ -45,4 +40,8 @@ export default async function RootPage() {
   }
 
   redirect("/dashboard");
+}
+
+function MarketingLandingPage() {
+  return <SalesLandingPage />;
 }

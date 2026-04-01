@@ -1,6 +1,5 @@
 generator client {
   provider = "prisma-client-js"
-  output   = "../src/generated/prisma"
 }
 
 datasource db {
@@ -113,6 +112,9 @@ enum TimelineEventType {
   ACTION_APPROVED
   SUBMISSION_REJECTED
   EXPORT_GENERATED
+  PACKET_GENERATED
+  TASK_CREATED
+  REVIEWER_ASSIGNED
 }
 
 enum InvitationStatus {
@@ -145,6 +147,43 @@ enum PortalTaskType {
   APPROVAL_REQUIRED
 }
 
+enum AiRunJobType {
+  DOCUMENT_EXTRACTION
+  PACKET_SUMMARY
+  FOLLOW_UP_QUESTIONS
+}
+
+enum AiRunStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum AiSuggestionKind {
+  CLAUSE_EXTRACTION
+  KEY_TERM
+  RED_FLAG
+  PACKET_SUMMARY
+  FOLLOW_UP_QUESTION
+}
+
+enum AiSuggestionStatus {
+  PENDING_REVIEW
+  ACCEPTED
+  REJECTED
+  EDITED
+}
+
+enum DealMetricEventType {
+  INTAKE_STARTED
+  REVIEWER_FIRST_TOUCHED
+  REVIEWER_FIRST_MUTATION
+  PACKET_FIRST_GENERATED
+  DEAL_REACHED_READY
+  DEAL_REVISED_INTERNALLY
+}
+
 /// Advisor-side tenant root synced from Clerk organizations.
 model Organization {
   id                  String                   @id @default(uuid()) @db.Uuid
@@ -172,6 +211,11 @@ model Organization {
   auditEvents         AuditEvent[]
   exportArtifacts     ExportArtifact[]
   portalTasks         PortalTask[]
+  notifications       Notification[]
+  aiRuns              AiRun[]
+  aiSuggestions       AiSuggestion[]
+  orgConfig           OrgConfig?
+  dealMetricEvents    DealMetricEvent[]
 
   @@map("organizations")
 }
@@ -205,6 +249,7 @@ model User {
   requestedExports          ExportArtifact[]         @relation("ExportArtifactRequestedBy")
   createdPortalTasks        PortalTask[]             @relation("PortalTaskCreatedBy")
   linkedAthleteProfile      Athlete?                 @relation("AthletePortalUser")
+  receivedNotifications     Notification[]           @relation("NotificationRecipient")
 
   @@index([email])
   @@index([activeOrganizationId])
@@ -452,6 +497,12 @@ model RiskIssue {
   organization   Organization    @relation(fields: [organizationId], references: [id])
   deal           Deal            @relation(fields: [dealId], references: [id])
   reviewer       User?           @relation("RiskIssueReviewer", fields: [reviewerId], references: [id])
+  /// True when this issue was created from an AI suggestion rather than manually.
+  aiGenerated      Boolean         @default(false)
+  /// Quoted source text or extracted field citation — required when aiGenerated is true.
+  sourceSnippet    String?
+  /// Soft reference to the AiSuggestion that produced this issue (no FK enforced by Prisma).
+  aiSuggestionId   String?         @db.Uuid
 
   @@index([organizationId, dealId, status])
   @@index([reviewerId])
@@ -517,6 +568,12 @@ model Packet {
   organization         Organization @relation(fields: [organizationId], references: [id])
   deal                 Deal         @relation(fields: [dealId], references: [id])
   generatedBy          User         @relation("PacketGeneratedBy", fields: [generatedById], references: [id])
+  /// True when the packet summary was populated from an accepted AI suggestion.
+  summaryAiGenerated     Boolean   @default(false)
+  /// Array of quoted source citations for the AI-generated summary.
+  summarySourceSnippets  Json?
+  /// Soft reference to the AiSuggestion that produced the accepted summary.
+  aiSuggestionId         String?   @db.Uuid
 
   @@unique([dealId, version])
   @@index([organizationId, dealId, createdAt])
@@ -604,6 +661,9 @@ model TimelineEvent {
   note           String?
   occurredAt     DateTime
   createdAt      DateTime          @default(now())
+  /// Optional idempotency key — set by callers to prevent duplicate timeline entries
+  /// for the same logical event during retries (e.g. "deal.transition:<dealId>:DRAFT:REVIEW").
+  dedupeKey      String?           @unique
   organization   Organization      @relation(fields: [organizationId], references: [id])
   athlete        Athlete           @relation("AthleteTimelineEvents", fields: [athleteId], references: [id])
   deal           Deal?             @relation("DealTimelineEvents", fields: [dealId], references: [id])
@@ -634,6 +694,128 @@ model AuditEvent {
   @@index([organizationId, entityType, entityId])
   @@index([actorUserId])
   @@map("audit_events")
+}
+
+/// In-app notification record. Persisted per recipient for operator and athlete portal feeds.
+/// Append-only: once created, only the `read` flag is updated by markNotificationRead.
+model Notification {
+  id                String       @id @default(uuid()) @db.Uuid
+  organizationId    String       @db.Uuid
+  recipientUserId   String       @db.Uuid
+  type              String
+  message           String
+  read              Boolean      @default(false)
+  linkedEntityType  String?
+  linkedEntityId    String?      @db.Uuid
+  /// Optional idempotency key — callers supply this to prevent duplicate notifications
+  /// for the same logical event (e.g. "deal.status.changed:<dealId>:<toStatus>").
+  dedupeKey         String?      @unique
+  createdAt         DateTime     @default(now())
+  organization      Organization @relation(fields: [organizationId], references: [id])
+  recipient         User         @relation("NotificationRecipient", fields: [recipientUserId], references: [id])
+
+  @@index([organizationId, recipientUserId, read, createdAt])
+  @@index([recipientUserId, read])
+  @@map("notifications")
+}
+
+/// Tracks a single LLM call: prompt context, raw output, latency, and final status.
+/// Serves as the prompt log for AI auditing and future tuning. Worker-only writes; web reads.
+model AiRun {
+  id               String         @id @default(uuid()) @db.Uuid
+  organizationId   String         @db.Uuid
+  jobType          AiRunJobType
+  status           AiRunStatus    @default(PENDING)
+  /// Soft references — no FK constraint enforced by Prisma so domains remain independent.
+  documentId       String?        @db.Uuid
+  dealId           String?        @db.Uuid
+  packetId         String?        @db.Uuid
+  /// Sanitized structured context passed to the model (no secrets, no raw blobs).
+  inputContextJson Json?
+  modelId          String?
+  /// Raw model output, stored for audit and future replay. May be large.
+  outputRaw        String?
+  latencyMs        Int?
+  failureReason    String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  organization     Organization   @relation(fields: [organizationId], references: [id])
+  suggestions      AiSuggestion[]
+
+  @@index([organizationId, dealId, createdAt])
+  @@index([organizationId, documentId, createdAt])
+  @@index([organizationId, status])
+  @@map("ai_runs")
+}
+
+/// A single reviewable AI output linked to a deal, document, or packet.
+/// Reviewers accept, reject, or edit each suggestion before it affects any authoritative record.
+model AiSuggestion {
+  id               String             @id @default(uuid()) @db.Uuid
+  organizationId   String             @db.Uuid
+  runId            String             @db.Uuid
+  /// Soft references to deal / document / packet — no FK constraint enforced.
+  dealId           String?            @db.Uuid
+  documentId       String?            @db.Uuid
+  packetId         String?            @db.Uuid
+  kind             AiSuggestionKind
+  /// Short display label for the suggestion (e.g. "Exclusivity Clause").
+  label            String
+  /// Full suggestion body (extracted text, drafted summary, question text, etc.).
+  content          String
+  /// Quoted text from the source document cited by the model.
+  sourceSnippet    String?
+  /// Reviewer-modified content when status = EDITED.
+  editedContent    String?
+  status           AiSuggestionStatus @default(PENDING_REVIEW)
+  reviewerNote     String?
+  decidedByUserId  String?            @db.Uuid
+  decidedAt        DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  organization     Organization       @relation(fields: [organizationId], references: [id])
+  run              AiRun              @relation(fields: [runId], references: [id])
+
+  @@index([organizationId, dealId, status])
+  @@index([organizationId, documentId, status])
+  @@index([organizationId, runId])
+  @@map("ai_suggestions")
+}
+
+/// Org-level runtime configuration for rule flags, issue type catalog, and workflow template.
+/// One row per org, created on first admin settings save. Absence means use system defaults.
+model OrgConfig {
+  id                    String       @id @default(uuid()) @db.Uuid
+  organizationId        String       @unique @db.Uuid
+  /// JSON: { blockReadyOnAnyOpenIssue: bool, blockSubmitOnHighCriticalOnly: bool }
+  reviewRulesJson       Json?
+  /// JSON: Array<{ code: string, label: string, defaultSeverity: "LOW"|"MEDIUM"|"HIGH"|"CRITICAL" }>
+  issueTypesCatalogJson Json?
+  /// JSON: { overrideTransitions: Partial<Record<DealStatus, DealStatus[]>> }
+  workflowTemplateJson  Json?
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+  organization          Organization @relation(fields: [organizationId], references: [id])
+
+  @@map("org_configs")
+}
+
+/// Narrow analytics fact table. One row per milestone event per deal.
+/// Used to compute the four PRD success metrics without scanning audit_events.
+model DealMetricEvent {
+  id             String              @id @default(uuid()) @db.Uuid
+  organizationId String              @db.Uuid
+  dealId         String              @db.Uuid
+  eventType      DealMetricEventType
+  /// Optional context snapshot (e.g. completeness flags at REVIEWER_FIRST_TOUCHED).
+  metadataJson   Json?
+  occurredAt     DateTime
+  createdAt      DateTime            @default(now())
+  organization   Organization        @relation(fields: [organizationId], references: [id])
+
+  @@index([organizationId, eventType, occurredAt])
+  @@index([organizationId, dealId, eventType])
+  @@map("deal_metric_events")
 }
 
 /// Invitation record persisted for tracking invite state and reconciling Clerk webhook events.

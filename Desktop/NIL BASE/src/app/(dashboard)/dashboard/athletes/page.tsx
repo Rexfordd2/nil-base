@@ -31,67 +31,68 @@ export default async function AthletesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="nb-panel flex items-center justify-between p-5">
         <div>
-          <h1 className="text-xl font-semibold text-gray-900">Athletes</h1>
-          <p className="mt-1 text-sm text-gray-600">
-            Athlete records for {orgCtx.orgName}.
+          <p className="nb-kicker">Portable Athlete Records</p>
+          <h1 className="mt-1 text-xl font-semibold text-slate-100">Athlete records</h1>
+          <p className="mt-1 text-sm text-slate-300">
+            Manage athlete continuity, active deals, and clearance context for {orgCtx.orgName}.
           </p>
         </div>
         {canCreate && (
           <Link
             href="/dashboard/athletes/new"
-            className="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700"
+            className="rounded-md border border-slate-600 bg-slate-100 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-white"
           >
             New athlete
           </Link>
         )}
       </div>
 
-      <div className="rounded-lg border bg-white">
+      <div className="nb-panel overflow-hidden">
         {athletes.length === 0 ? (
           <div className="px-6 py-12 text-center">
-            <p className="text-sm font-medium text-gray-900">
+            <p className="text-sm font-medium text-slate-100">
               No athletes yet.
             </p>
-            <p className="mt-1 text-sm text-gray-500">
+            <p className="mt-1 text-sm text-slate-400">
               {canCreate
-                ? "Add your first athlete record to get started."
+                ? "Add your first athlete record to begin intake and deal tracking."
                 : "No athlete records have been created for this organization."}
             </p>
             {canCreate && (
               <Link
                 href="/dashboard/athletes/new"
-                className="mt-4 inline-block rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700"
+                className="mt-4 inline-block rounded-md border border-slate-600 bg-slate-100 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-white"
               >
                 Add athlete
               </Link>
             )}
           </div>
         ) : (
-          <ul className="divide-y divide-gray-100">
+          <ul className="divide-y divide-slate-800">
             {athletes.map((athlete) => (
               <li key={athlete.id}>
                 <Link
                   href={`/dashboard/athletes/${athlete.id}`}
-                  className="flex items-center justify-between px-6 py-4 hover:bg-gray-50"
+                  className="flex items-center justify-between px-6 py-4 hover:bg-slate-900/80"
                 >
                   <div>
-                    <p className="text-sm font-medium text-gray-900">
+                    <p className="text-sm font-medium text-slate-100">
                       {athlete.lastName}, {athlete.firstName}
                     </p>
-                    <p className="mt-0.5 text-xs text-gray-500">
+                    <p className="mt-0.5 text-xs text-slate-400">
                       {athlete.sport}
                       {athlete.position ? ` · ${athlete.position}` : ""}
                     </p>
                   </div>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                    className={`nb-status-chip ${
                       athlete.eligibilityStatus === "ACTIVE"
-                        ? "bg-green-100 text-green-800"
+                        ? "border-emerald-700/60 bg-emerald-900/40 text-emerald-300"
                         : athlete.eligibilityStatus === "TRANSFERRED"
-                          ? "bg-blue-100 text-blue-800"
-                          : "bg-gray-100 text-gray-700"
+                          ? "border-amber-700/50 bg-amber-900/30 text-amber-300"
+                          : "border-slate-700 bg-slate-900 text-slate-300"
                     }`}
                   >
                     {eligibilityLabel[athlete.eligibilityStatus] ??

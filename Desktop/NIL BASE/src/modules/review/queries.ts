@@ -8,7 +8,7 @@
  * against the deals table to avoid a circular module dependency with @/modules/deals.
  */
 import { db, withOrgScope } from "@/lib/database";
-import type { RiskSeverity, RiskIssueStatus } from "@/generated/prisma";
+import type { RiskSeverity, RiskIssueStatus } from "@prisma/client";
 
 // ─── RiskIssue reads ──────────────────────────────────────────────────────────
 
@@ -28,6 +28,9 @@ export async function findRiskIssuesByDeal(
       reviewerId: true,
       note: true,
       resolutionNote: true,
+      aiGenerated: true,
+      sourceSnippet: true,
+      aiSuggestionId: true,
       createdAt: true,
       updatedAt: true,
     },
@@ -48,6 +51,9 @@ export async function findRiskIssueById(id: string, organizationId: string) {
       reviewerId: true,
       note: true,
       resolutionNote: true,
+      aiGenerated: true,
+      sourceSnippet: true,
+      aiSuggestionId: true,
       createdAt: true,
       updatedAt: true,
     },
@@ -63,6 +69,9 @@ export async function insertRiskIssue(data: {
   severity: string;
   note?: string | null;
   reviewerId?: string | null;
+  aiGenerated?: boolean;
+  sourceSnippet?: string | null;
+  aiSuggestionId?: string | null;
 }) {
   return db.riskIssue.create({
     data: {
@@ -73,6 +82,9 @@ export async function insertRiskIssue(data: {
       status: "OPEN",
       note: data.note ?? null,
       reviewerId: data.reviewerId ?? null,
+      aiGenerated: data.aiGenerated ?? false,
+      sourceSnippet: data.sourceSnippet ?? null,
+      aiSuggestionId: data.aiSuggestionId ?? null,
     },
     select: {
       id: true,
@@ -84,6 +96,9 @@ export async function insertRiskIssue(data: {
       reviewerId: true,
       note: true,
       resolutionNote: true,
+      aiGenerated: true,
+      sourceSnippet: true,
+      aiSuggestionId: true,
       createdAt: true,
       updatedAt: true,
     },
@@ -124,6 +139,9 @@ export async function updateRiskIssueRecord(
       reviewerId: true,
       note: true,
       resolutionNote: true,
+      aiGenerated: true,
+      sourceSnippet: true,
+      aiSuggestionId: true,
       createdAt: true,
       updatedAt: true,
     },

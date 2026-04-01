@@ -15,7 +15,10 @@ import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError, ForbiddenError, InvalidTransitionError } from "@/lib/errors";
 import { createAuditEvent } from "@/modules/audit";
 import { computeCompleteness } from "@/lib/completeness";
+import { emitWorkflowNotification, NOTIFICATION_TYPES } from "@/modules/notifications";
 import { hasPacketForDeal } from "@/modules/packet-builder";
+import { getOrgConfig } from "@/modules/orgs";
+import { recordMetricEvent } from "@/modules/analytics";
 import {
   findRiskIssuesByDeal,
   findRiskIssueById,
@@ -67,18 +70,26 @@ function toNumber(val: unknown): number | null {
 type IssueRow = Awaited<ReturnType<typeof findRiskIssuesByDeal>>[number];
 
 function toIssueRecord(row: IssueRow): RiskIssueRecord {
+  const r = row as typeof row & {
+    aiGenerated?: boolean;
+    sourceSnippet?: string | null;
+    aiSuggestionId?: string | null;
+  };
   return {
-    id: row.id,
-    dealId: row.dealId,
-    orgId: row.organizationId,
-    type: row.type,
-    severity: row.severity as RiskSeverity,
-    status: row.status as RiskIssueStatus,
-    reviewerId: row.reviewerId,
-    note: row.note,
-    resolutionNote: row.resolutionNote,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    id: r.id,
+    dealId: r.dealId,
+    orgId: r.organizationId,
+    type: r.type,
+    severity: r.severity as RiskSeverity,
+    status: r.status as RiskIssueStatus,
+    reviewerId: r.reviewerId,
+    note: r.note,
+    resolutionNote: r.resolutionNote,
+    aiGenerated: r.aiGenerated ?? false,
+    sourceSnippet: r.sourceSnippet ?? null,
+    aiSuggestionId: r.aiSuggestionId ?? null,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
   };
 }
 
@@ -143,6 +154,18 @@ export async function assignReviewerToDeal(
     before: { assignedReviewerId: previous },
     after: { assignedReviewerId: reviewerUserId },
   });
+
+  if (reviewerUserId && reviewerUserId !== ctx.user.userId) {
+    await emitWorkflowNotification({
+      orgId: input.orgId,
+      recipientUserId: reviewerUserId,
+      type: NOTIFICATION_TYPES.REVIEWER_ASSIGNED,
+      message: `You have been assigned as reviewer for deal ${input.dealId}.`,
+      linkedEntityType: "Deal",
+      linkedEntityId: input.dealId,
+      dedupeKey: `review.assigned:${input.dealId}:${reviewerUserId}`,
+    });
+  }
 }
 
 // ─── createRiskIssue ──────────────────────────────────────────────────────────
@@ -196,6 +219,20 @@ export async function createRiskIssue(
       status: row.status,
     },
   });
+
+  // Notify the assigned reviewer about the new issue (if distinct from the actor).
+  const reviewerTarget = parsed.data.reviewerUserId ?? ctx.user.userId;
+  if (reviewerTarget !== ctx.user.userId && deal.assignedReviewerId) {
+    await emitWorkflowNotification({
+      orgId: input.orgId,
+      recipientUserId: deal.assignedReviewerId,
+      type: NOTIFICATION_TYPES.RISK_ISSUE_CREATED,
+      message: `New ${row.severity} risk issue on deal: ${row.type}`,
+      linkedEntityType: "RiskIssue",
+      linkedEntityId: row.id,
+      dedupeKey: `risk.issue.created:${row.id}`,
+    });
+  }
 
   return toIssueRecord(row);
 }
@@ -310,6 +347,18 @@ export async function resolveRiskIssue(
     after: { status: "RESOLVED", resolutionNote: parsed.data.resolutionNote },
   });
 
+  if (existing.reviewerId && existing.reviewerId !== ctx.user.userId) {
+    await emitWorkflowNotification({
+      orgId: input.orgId,
+      recipientUserId: existing.reviewerId,
+      type: NOTIFICATION_TYPES.RISK_ISSUE_RESOLVED,
+      message: `Risk issue resolved: ${existing.type}`,
+      linkedEntityType: "RiskIssue",
+      linkedEntityId: input.issueId,
+      dedupeKey: `risk.issue.resolved:${input.issueId}`,
+    });
+  }
+
   return toIssueRecord(row);
 }
 
@@ -422,7 +471,7 @@ export async function getDealReviewState(
     {} as Partial<Record<RiskIssueStatus, number>>,
   );
 
-  return {
+  const result: DealReviewState = {
     dealId,
     assignedReviewerId: deal.assignedReviewerId,
     completeness,
@@ -432,6 +481,19 @@ export async function getDealReviewState(
     resolvedCount: statusCounts["RESOLVED"] ?? 0,
     dismissedCount: statusCounts["DISMISSED"] ?? 0,
   };
+
+  // Analytics: record first reviewer touch (idempotent; fires once per deal).
+  void recordMetricEvent(
+    {
+      orgId,
+      dealId,
+      eventType: "REVIEWER_FIRST_TOUCHED",
+      metadataJson: { isComplete: completeness.isComplete, missingFields: completeness.missingFields },
+    },
+    { onlyIfFirst: true },
+  );
+
+  return result;
 }
 
 // ─── canMarkDealReady ─────────────────────────────────────────────────────────
@@ -450,7 +512,11 @@ export async function canMarkDealReady(
   orgId: string,
   dealId: string,
 ): Promise<GatingResult> {
-  const deal = await findDealForReview(dealId, orgId);
+  const [deal, orgConfig] = await Promise.all([
+    findDealForReview(dealId, orgId),
+    getOrgConfig(orgId).catch(() => null),
+  ]);
+
   if (!deal) {
     return { allowed: false, reasons: ["Deal not found."] };
   }
@@ -476,11 +542,23 @@ export async function canMarkDealReady(
     );
   }
 
-  const openCount = await countOpenIssuesForDeal(dealId, orgId);
-  if (openCount > 0) {
-    reasons.push(
-      `${openCount} open risk issue${openCount === 1 ? "" : "s"} must be resolved or dismissed before the deal can be marked Ready.`,
-    );
+  // Rule flag: blockReadyOnAnyOpenIssue (default: true — any open issue blocks READY)
+  const blockOnAny = orgConfig?.reviewRules.blockReadyOnAnyOpenIssue ?? true;
+  if (blockOnAny) {
+    const openCount = await countOpenIssuesForDeal(dealId, orgId);
+    if (openCount > 0) {
+      reasons.push(
+        `${openCount} open risk issue${openCount === 1 ? "" : "s"} must be resolved or dismissed before the deal can be marked Ready.`,
+      );
+    }
+  } else {
+    // Relaxed: only HIGH/CRITICAL open issues block READY
+    const blockingCount = await countBlockingOpenIssuesForDeal(dealId, orgId);
+    if (blockingCount > 0) {
+      reasons.push(
+        `${blockingCount} open HIGH or CRITICAL issue${blockingCount === 1 ? "" : "s"} must be resolved or dismissed before the deal can be marked Ready.`,
+      );
+    }
   }
 
   return { allowed: reasons.length === 0, reasons };
@@ -502,7 +580,11 @@ export async function canSubmitDeal(
   orgId: string,
   dealId: string,
 ): Promise<GatingResult> {
-  const deal = await findDealForReview(dealId, orgId);
+  const [deal, orgConfig] = await Promise.all([
+    findDealForReview(dealId, orgId),
+    getOrgConfig(orgId).catch(() => null),
+  ]);
+
   if (!deal) {
     return { allowed: false, reasons: ["Deal not found."] };
   }
@@ -528,11 +610,24 @@ export async function canSubmitDeal(
     );
   }
 
-  const blockingCount = await countBlockingOpenIssuesForDeal(dealId, orgId);
-  if (blockingCount > 0) {
-    reasons.push(
-      `${blockingCount} open HIGH or CRITICAL issue${blockingCount === 1 ? "" : "s"} must be resolved or dismissed before submission.`,
-    );
+  // Rule flag: blockSubmitOnHighCriticalOnly (default: true — only HIGH/CRITICAL blocks SUBMIT)
+  const strictSubmit = !(orgConfig?.reviewRules.blockSubmitOnHighCriticalOnly ?? true);
+  if (strictSubmit) {
+    // Strictest: any open issue blocks SUBMIT
+    const openCount = await countOpenIssuesForDeal(dealId, orgId);
+    if (openCount > 0) {
+      reasons.push(
+        `${openCount} open issue${openCount === 1 ? "" : "s"} must be resolved or dismissed before submission.`,
+      );
+    }
+  } else {
+    // Default: only HIGH/CRITICAL blocks SUBMIT
+    const blockingCount = await countBlockingOpenIssuesForDeal(dealId, orgId);
+    if (blockingCount > 0) {
+      reasons.push(
+        `${blockingCount} open HIGH or CRITICAL issue${blockingCount === 1 ? "" : "s"} must be resolved or dismissed before submission.`,
+      );
+    }
   }
 
   const packetExists = await hasPacketForDeal(orgId, dealId);
@@ -556,4 +651,66 @@ export async function countOpenIssues(
   orgId: string,
 ): Promise<number> {
   return countOpenIssuesForDeal(dealId, orgId);
+}
+
+// ─── insertRiskIssueFromAiSuggestion ──────────────────────────────────────────
+
+/**
+ * Creates a RiskIssue from an accepted AI RED_FLAG suggestion.
+ * Sets aiGenerated=true and stores the source snippet for provenance.
+ *
+ * Called by ai-assist/actions.ts after acceptAiSuggestion succeeds.
+ * Does NOT require a separate requireOrgAccess check — the caller (acceptAiSuggestion)
+ * already verified review:resolve for this org.
+ *
+ * Emits: risk-issue.ai-created
+ */
+export async function insertRiskIssueFromAiSuggestion(input: {
+  orgId: string;
+  dealId: string;
+  suggestionId: string;
+  label: string;
+  content: string;
+  sourceSnippet: string | null;
+  actorUserId: string;
+}): Promise<{ id: string }> {
+  const severity = input.label.startsWith("[CRITICAL]")
+    ? "CRITICAL"
+    : input.label.startsWith("[HIGH]")
+      ? "HIGH"
+      : input.label.startsWith("[MEDIUM]")
+        ? "MEDIUM"
+        : "LOW";
+
+  const cleanLabel = input.label.replace(/^\[(CRITICAL|HIGH|MEDIUM|LOW)\]\s*/, "");
+
+  const row = await insertRiskIssue({
+    organizationId: input.orgId,
+    dealId: input.dealId,
+    type: cleanLabel,
+    severity,
+    note: input.content,
+    reviewerId: input.actorUserId,
+    aiGenerated: true,
+    sourceSnippet: input.sourceSnippet,
+    aiSuggestionId: input.suggestionId,
+  });
+
+  await createAuditEvent({
+    orgId: input.orgId,
+    actorUserId: input.actorUserId,
+    entityType: "RiskIssue",
+    entityId: row.id,
+    action: "risk-issue.ai-created",
+    after: {
+      dealId: row.dealId,
+      type: row.type,
+      severity: row.severity,
+      status: row.status,
+      aiGenerated: true,
+      suggestionId: input.suggestionId,
+    },
+  });
+
+  return { id: row.id };
 }

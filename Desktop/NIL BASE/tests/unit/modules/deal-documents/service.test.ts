@@ -16,6 +16,9 @@ vi.mock("@/lib/database", () => ({
       create: vi.fn(),
       update: vi.fn(),
     },
+    deal: {
+      findFirst: vi.fn(),
+    },
   },
   withOrgScope: (orgId: string) => ({ organizationId: orgId }),
 }));
@@ -55,6 +58,7 @@ import {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockDb = db as any;
+const mockDealFindFirst: ReturnType<typeof vi.fn> = mockDb.deal.findFirst;
 const mockRequireOrgAccess = vi.mocked(auth.requireOrgAccess);
 const mockCreateAudit = vi.mocked(auditModule.createAuditEvent);
 const mockGenerateDownloadUrl = vi.mocked(storage.generateDownloadUrl);
@@ -102,6 +106,8 @@ describe("attachDocumentToDeal", () => {
   it("links an existing document to a deal and emits audit event", async () => {
     mockRequireOrgAccess.mockResolvedValueOnce(advisorCtx);
     mockDb.document.findFirst.mockResolvedValueOnce(baseDocRow);
+    // Deal existence check passes
+    mockDealFindFirst.mockResolvedValueOnce({ id: DEAL_ID, organizationId: ORG_A });
     mockDb.document.update.mockResolvedValueOnce({ ...baseDocRow, dealId: DEAL_ID });
 
     const result = await attachDocumentToDeal(ORG_A, DOC_ID, DEAL_ID);
@@ -119,6 +125,20 @@ describe("attachDocumentToDeal", () => {
     await expect(attachDocumentToDeal(ORG_A, DOC_ID, DEAL_ID)).rejects.toThrow(
       NotFoundError,
     );
+  });
+
+  it("throws NotFoundError when target deal does not belong to the org", async () => {
+    mockRequireOrgAccess.mockResolvedValueOnce(advisorCtx);
+    // Document lookup succeeds for ORG_A
+    mockDb.document.findFirst.mockResolvedValueOnce(baseDocRow);
+    // Deal lookup returns null — the deal belongs to a different org
+    mockDealFindFirst.mockResolvedValueOnce(null);
+
+    await expect(attachDocumentToDeal(ORG_A, DOC_ID, DEAL_ID)).rejects.toThrow(
+      NotFoundError,
+    );
+    // The document update must NOT be called when the deal check fails
+    expect(mockDb.document.update).not.toHaveBeenCalled();
   });
 
   it("enforces deal:update permission", async () => {

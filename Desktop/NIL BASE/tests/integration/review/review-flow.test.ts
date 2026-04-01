@@ -48,10 +48,23 @@ vi.mock("@/modules/audit", () => ({
   createAuditEvent: vi.fn(),
   auditStatusChange: vi.fn(),
 }));
-vi.mock("@/modules/workflow", () => ({
-  isValidTransition: vi.fn(),
-  getAllowedNextStatuses: vi.fn(),
-}));
+vi.mock("@/modules/workflow", () => {
+  const TRANSITIONS: Record<string, string[]> = {
+    DRAFT: ["REVIEW"],
+    REVIEW: ["NEEDS_INFO", "READY"],
+    NEEDS_INFO: ["REVIEW"],
+    READY: ["SUBMITTED"],
+    SUBMITTED: ["REVISED", "CLOSED"],
+    REVISED: ["REVIEW"],
+    CLOSED: [],
+  };
+  return {
+    isValidTransition: vi.fn((from: string, to: string) => TRANSITIONS[from]?.includes(to) ?? false),
+    isValidTransitionWithConfig: vi.fn((from: string, to: string) => TRANSITIONS[from]?.includes(to) ?? false),
+    getAllowedNextStatuses: vi.fn(),
+    VALID_TRANSITIONS: TRANSITIONS,
+  };
+});
 vi.mock("@/modules/review", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/modules/review")>();
   return {

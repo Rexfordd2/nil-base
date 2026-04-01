@@ -11,7 +11,8 @@ import { requireOrgAccess } from "@/lib/auth";
 import { requireAthletePortalContext } from "@/lib/auth/require-athlete-portal-context";
 import { NotFoundError, ValidationError, ForbiddenError } from "@/lib/errors";
 import { createAuditEvent } from "@/modules/audit";
-import { addTimelineEvent } from "@/modules/timeline";
+import { createTimelineEvent } from "@/modules/timeline";
+import { emitWorkflowNotification, NOTIFICATION_TYPES } from "@/modules/notifications";
 import { generateUploadUrl, buildStorageKey } from "@/lib/storage";
 import { db, withOrgScope } from "@/lib/database";
 import {
@@ -162,6 +163,33 @@ export async function createMissingItemTask(
     },
   });
 
+  await createTimelineEvent({
+    orgId: input.orgId,
+    athleteId: task.athleteId,
+    dealId: task.dealId,
+    actorUserId: ctx.user.userId,
+    eventType: "TASK_CREATED",
+    note: `Task created: ${task.title}`,
+    dedupeKey: `task.created:${task.id}`,
+  });
+
+  // Notify the athlete (portalUser) if they have a linked user account.
+  const athleteRecord = await db.athlete.findFirst({
+    where: { id: task.athleteId, organizationId: input.orgId },
+    select: { portalUserId: true },
+  });
+  if (athleteRecord?.portalUserId) {
+    await emitWorkflowNotification({
+      orgId: input.orgId,
+      recipientUserId: athleteRecord.portalUserId,
+      type: NOTIFICATION_TYPES.ATHLETE_TASK_CREATED,
+      message: `New task assigned: ${task.title}`,
+      linkedEntityType: "PortalTask",
+      linkedEntityId: task.id,
+      dedupeKey: `athlete.task.created:${task.id}`,
+    });
+  }
+
   return toRecord(task);
 }
 
@@ -275,6 +303,12 @@ export async function submitMissingItemEvidence(
   if (task.athleteId !== portalCtx.athleteId) {
     throw new ForbiddenError("You do not have access to this task.");
   }
+  // Verify the task is actually associated with the deal the athlete claimed.
+  // Without this an athlete with multiple deals could pair a task from deal A
+  // with dealId B, writing a Document with the wrong dealId.
+  if (task.dealId !== parsed.data.dealId) {
+    throw new ForbiddenError("Task does not belong to the specified deal.");
+  }
   if (task.status === "COMPLETE") {
     throw new ValidationError("This task has already been completed.");
   }
@@ -330,14 +364,28 @@ export async function submitMissingItemEvidence(
     },
   });
 
-  await addTimelineEvent({
+  await createTimelineEvent({
     orgId,
     athleteId: portalCtx.athleteId,
     dealId: parsed.data.dealId,
     actorUserId: portalCtx.userId,
     eventType: "EVIDENCE_SUBMITTED",
     note: `Submitted evidence: ${parsed.data.filename}`,
+    dedupeKey: `evidence.submitted:${documentId}`,
   });
+
+  // Notify the operator who created the task.
+  if (task.createdByUserId !== portalCtx.userId) {
+    await emitWorkflowNotification({
+      orgId,
+      recipientUserId: task.createdByUserId,
+      type: NOTIFICATION_TYPES.ATHLETE_EVIDENCE_SUBMITTED,
+      message: `Evidence submitted by athlete for task: ${task.title}`,
+      linkedEntityType: "PortalTask",
+      linkedEntityId: task.id,
+      dedupeKey: `athlete.evidence.submitted:${documentId}`,
+    });
+  }
 
   return {
     documentId,
@@ -393,14 +441,27 @@ export async function approveAthleteAction(
     },
   });
 
-  await addTimelineEvent({
+  await createTimelineEvent({
     orgId,
     athleteId: portalCtx.athleteId,
     dealId: parsed.data.dealId,
     actorUserId: portalCtx.userId,
     eventType: "ACTION_APPROVED",
     note: `Approved: ${task.title}`,
+    dedupeKey: `action.approved:${task.id}`,
   });
+
+  if (task.createdByUserId !== portalCtx.userId) {
+    await emitWorkflowNotification({
+      orgId,
+      recipientUserId: task.createdByUserId,
+      type: NOTIFICATION_TYPES.ATHLETE_ACTION_APPROVED,
+      message: `Athlete approved: ${task.title}`,
+      linkedEntityType: "PortalTask",
+      linkedEntityId: task.id,
+      dedupeKey: `athlete.action.approved:${task.id}`,
+    });
+  }
 
   return toRecord(updated);
 }
@@ -447,14 +508,32 @@ export async function rejectAthleteSubmission(
     },
   });
 
-  await addTimelineEvent({
+  await createTimelineEvent({
     orgId,
     athleteId: task.athleteId,
     dealId: parsed.data.dealId,
     actorUserId: ctx.user.userId,
     eventType: "SUBMISSION_REJECTED",
     note: `Submission rejected: ${parsed.data.rejectionReason}`,
+    dedupeKey: `submission.rejected:${task.id}:${Date.now()}`,
   });
+
+  // Notify the athlete if they have a portal account.
+  const athleteRecord = await db.athlete.findFirst({
+    where: { id: task.athleteId, organizationId: orgId },
+    select: { portalUserId: true },
+  });
+  if (athleteRecord?.portalUserId) {
+    await emitWorkflowNotification({
+      orgId,
+      recipientUserId: athleteRecord.portalUserId,
+      type: NOTIFICATION_TYPES.ATHLETE_ACTION_REJECTED,
+      message: `Your submission was rejected: ${parsed.data.rejectionReason}`,
+      linkedEntityType: "PortalTask",
+      linkedEntityId: task.id,
+      dedupeKey: `athlete.action.rejected:${task.id}`,
+    });
+  }
 
   return toRecord(updated);
 }

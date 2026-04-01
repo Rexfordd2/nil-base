@@ -5,7 +5,7 @@
  * Every query against an org-owned table MUST include organizationId in the WHERE clause.
  */
 import { db } from "@/lib/database";
-import type { OrganizationRole, OrganizationType } from "@/generated/prisma";
+import type { OrganizationRole, OrganizationType } from "@prisma/client";
 
 export async function insertOrganization(data: {
   clerkOrgId: string;
@@ -179,4 +179,58 @@ export async function findInvitationsByOrg(organizationId: string) {
 
 export async function countMemberships(organizationId: string) {
   return db.organizationMembership.count({ where: { organizationId } });
+}
+
+// ─── Org Config queries ────────────────────────────────────────────────────
+
+export async function findOrgConfig(organizationId: string) {
+  return db.orgConfig.findUnique({
+    where: { organizationId },
+    select: {
+      id: true,
+      organizationId: true,
+      reviewRulesJson: true,
+      issueTypesCatalogJson: true,
+      workflowTemplateJson: true,
+      updatedAt: true,
+    },
+  });
+}
+
+export async function upsertOrgConfig(
+  organizationId: string,
+  data: {
+    reviewRulesJson?: Record<string, unknown> | null;
+    issueTypesCatalogJson?: unknown[] | null;
+    workflowTemplateJson?: Record<string, unknown> | null;
+  },
+) {
+  return db.orgConfig.upsert({
+    where: { organizationId },
+    create: {
+      organizationId,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...(data.reviewRulesJson !== undefined ? { reviewRulesJson: data.reviewRulesJson as any } : {}),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...(data.issueTypesCatalogJson !== undefined ? { issueTypesCatalogJson: data.issueTypesCatalogJson as any } : {}),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...(data.workflowTemplateJson !== undefined ? { workflowTemplateJson: data.workflowTemplateJson as any } : {}),
+    },
+    update: {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...(data.reviewRulesJson !== undefined ? { reviewRulesJson: data.reviewRulesJson as any } : {}),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...(data.issueTypesCatalogJson !== undefined ? { issueTypesCatalogJson: data.issueTypesCatalogJson as any } : {}),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ...(data.workflowTemplateJson !== undefined ? { workflowTemplateJson: data.workflowTemplateJson as any } : {}),
+    },
+    select: {
+      id: true,
+      organizationId: true,
+      reviewRulesJson: true,
+      issueTypesCatalogJson: true,
+      workflowTemplateJson: true,
+      updatedAt: true,
+    },
+  });
 }

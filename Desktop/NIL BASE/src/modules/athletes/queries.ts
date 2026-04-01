@@ -9,7 +9,7 @@ import { db } from "@/lib/database";
 import type {
   AthleteEligibilityStatus,
   SchoolTransferType,
-} from "@/generated/prisma";
+} from "@prisma/client";
 
 // ─── Athlete ──────────────────────────────────────────────────────────────────
 

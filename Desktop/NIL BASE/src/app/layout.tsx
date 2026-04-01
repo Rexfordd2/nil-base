@@ -6,7 +6,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "NIL Base",
   description:
-    "Advisor-side workflow system for NIL deal intake, risk review, packet preparation, and portable athlete records.",
+    "Independent deal ops and clearance intelligence for advisor-side NIL workflow.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
