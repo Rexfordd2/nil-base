@@ -2,7 +2,9 @@
  * PRIVATE — do not import from outside this module.
  * Every query MUST include organizationId in the WHERE clause.
  */
+import type { Prisma } from "@prisma/client";
 import { db, withOrgScope } from "@/lib/database";
+import { writeClient } from "@/lib/database/writes";
 import type {
   DealStatus,
   DealCategory,
@@ -110,8 +112,8 @@ export async function insertDeal(data: {
   endDate?: Date | null;
   dueDate?: Date | null;
   createdById: string;
-}) {
-  return db.deal.create({
+}, tx?: Prisma.TransactionClient) {
+  return writeClient(tx).deal.create({
     data: {
       organizationId: data.organizationId,
       athleteId: data.athleteId,
@@ -164,6 +166,7 @@ export async function updateDealRecord(
   id: string,
   organizationId: string,
   data: DealUpdateData,
+  tx?: Prisma.TransactionClient,
 ) {
   // Build update payload — only include fields that are explicitly defined.
   const update: Record<string, unknown> = {
@@ -186,7 +189,7 @@ export async function updateDealRecord(
   if (data.assignedReviewerId !== undefined) update.assignedReviewerId = data.assignedReviewerId;
   if (data.status !== undefined) update.status = data.status as DealStatus;
 
-  return db.deal.update({
+  return writeClient(tx).deal.update({
     where: { id },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     data: update as any,
@@ -210,8 +213,9 @@ export async function updateDealRecord(
 export async function getNextRevisionNumber(
   dealId: string,
   organizationId: string,
+  tx?: Prisma.TransactionClient,
 ): Promise<number> {
-  const latest = await db.dealRevision.findFirst({
+  const latest = await writeClient(tx).dealRevision.findFirst({
     where: { dealId, ...withOrgScope(organizationId) },
     orderBy: { revisionNumber: "desc" },
     select: { revisionNumber: true },
@@ -226,8 +230,8 @@ export async function insertDealRevision(data: {
   snapshotJson: Record<string, unknown>;
   changedById: string;
   changeNote?: string | null;
-}) {
-  return db.dealRevision.create({
+}, tx?: Prisma.TransactionClient) {
+  return writeClient(tx).dealRevision.create({
     data: {
       organizationId: data.organizationId,
       dealId: data.dealId,
@@ -273,8 +277,8 @@ export async function insertDealParty(data: {
   email?: string | null;
   phone?: string | null;
   notes?: string | null;
-}) {
-  return db.dealParty.create({
+}, tx?: Prisma.TransactionClient) {
+  return writeClient(tx).dealParty.create({
     data: {
       organizationId: data.organizationId,
       dealId: data.dealId,
@@ -303,8 +307,8 @@ export async function insertDeliverable(data: {
   dealId: string;
   title: string;
   dueDate?: Date | null;
-}) {
-  return db.deliverable.create({
+}, tx?: Prisma.TransactionClient) {
+  return writeClient(tx).deliverable.create({
     data: {
       organizationId: data.organizationId,
       dealId: data.dealId,
@@ -346,13 +350,14 @@ export async function updateDeliverableRecord(
     dueDate?: Date | null;
     completionState?: string;
   },
+  tx?: Prisma.TransactionClient,
 ) {
   const update: Record<string, unknown> = { organizationId };
   if (data.title !== undefined) update.title = data.title;
   if (data.dueDate !== undefined) update.dueDate = data.dueDate;
   if (data.completionState !== undefined) update.completionState = data.completionState;
 
-  return db.deliverable.update({
+  return writeClient(tx).deliverable.update({
     where: { id },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     data: update as any,

@@ -13,7 +13,7 @@
  */
 import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError } from "@/lib/errors";
-import { createAuditEvent } from "@/modules/audit";
+import { appendTransactionalAudit, writeStrictAudit } from "@/modules/audit/transactional";
 import { buildStorageKey, generateDownloadUrl as storageDownloadUrl, uploadArtifact } from "@/lib/storage";
 import { createTimelineEvent } from "@/modules/timeline";
 import { emitWorkflowNotification, NOTIFICATION_TYPES } from "@/modules/notifications";
@@ -173,30 +173,34 @@ export async function generatePacketExport(input: {
   const metadata = await buildPacketExportMetadata(input.packetId, input.orgId);
   const packetVersion = (metadata.packet as Record<string, unknown>).version ?? "1";
 
-  const artifact = await insertExportArtifact({
-    organizationId: input.orgId,
-    type: "PACKET_PDF",
-    packetId: input.packetId,
-    dealId: input.dealId,
-    athleteId: input.athleteId ?? null,
-    mimeType: "application/json",
-    // Filename explicitly identifies this as a data export, not a PDF.
-    filename: `packet-data-export-v${packetVersion}-${input.packetId}.json`,
-    metadataJson: metadata,
-    requestedByUserId: ctx.user.userId,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "ExportArtifact",
-    entityId: artifact.id,
-    action: "packet.export.requested",
-    after: {
-      packetId: input.packetId,
-      dealId: input.dealId,
-      type: "PACKET_PDF",
-    },
+  const artifact = await db.$transaction(async (tx) => {
+    const created = await insertExportArtifact(
+      {
+        organizationId: input.orgId,
+        type: "PACKET_PDF",
+        packetId: input.packetId,
+        dealId: input.dealId,
+        athleteId: input.athleteId ?? null,
+        mimeType: "application/json",
+        filename: `packet-data-export-v${packetVersion}-${input.packetId}.json`,
+        metadataJson: metadata,
+        requestedByUserId: ctx.user.userId,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "ExportArtifact",
+      entityId: created.id,
+      action: "packet.export.requested",
+      after: {
+        packetId: input.packetId,
+        dealId: input.dealId,
+        type: "PACKET_PDF",
+      },
+    });
+    return created;
   });
 
   // Synchronously upload the metadata JSON as the export artifact.
@@ -218,26 +222,33 @@ export async function generatePacketExport(input: {
       mimeType: "application/json",
     });
 
-    const updated = await updateExportArtifactReady(artifact.id, input.orgId, {
-      storageKey,
-      mimeType: "application/json",
-      filename: exportFilename,
+    const updated = await db.$transaction(async (tx) => {
+      const ready = await updateExportArtifactReady(
+        artifact.id,
+        input.orgId,
+        {
+          storageKey,
+          mimeType: "application/json",
+          filename: exportFilename,
+        },
+        tx,
+      );
+      await appendTransactionalAudit(tx, {
+        orgId: input.orgId,
+        actor: { kind: "human", userId: ctx.user.userId },
+        entityType: "ExportArtifact",
+        entityId: artifact.id,
+        action: "packet.export.generated",
+        after: {
+          packetId: input.packetId,
+          storageKey,
+          status: "READY",
+        },
+      });
+      return ready;
     });
 
     finalRecord = toRecord(updated);
-
-    await createAuditEvent({
-      orgId: input.orgId,
-      actorUserId: ctx.user.userId,
-      entityType: "ExportArtifact",
-      entityId: artifact.id,
-      action: "packet.export.generated",
-      after: {
-        packetId: input.packetId,
-        storageKey,
-        status: "READY",
-      },
-    });
 
     if (input.athleteId) {
       await createTimelineEvent({
@@ -262,17 +273,19 @@ export async function generatePacketExport(input: {
     });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    const failed = await updateExportArtifactFailed(artifact.id, input.orgId, reason);
-    finalRecord = toRecord(failed);
-
-    await createAuditEvent({
-      orgId: input.orgId,
-      actorUserId: ctx.user.userId,
-      entityType: "ExportArtifact",
-      entityId: artifact.id,
-      action: "packet.export.failed",
-      after: { packetId: input.packetId, failureReason: reason },
+    const failed = await db.$transaction(async (tx) => {
+      const row = await updateExportArtifactFailed(artifact.id, input.orgId, reason, tx);
+      await appendTransactionalAudit(tx, {
+        orgId: input.orgId,
+        actor: { kind: "human", userId: ctx.user.userId },
+        entityType: "ExportArtifact",
+        entityId: artifact.id,
+        action: "packet.export.failed",
+        after: { packetId: input.packetId, failureReason: reason },
+      });
+      return row;
     });
+    finalRecord = toRecord(failed);
 
     await emitWorkflowNotification({
       orgId: input.orgId,
@@ -303,22 +316,27 @@ export async function generateAuditCsvExport(input: {
 }): Promise<ExportArtifactRecord> {
   const ctx = await requireOrgAccess(input.orgId, "audit:read");
 
-  const artifact = await insertExportArtifact({
-    organizationId: input.orgId,
-    type: "AUDIT_CSV",
-    dealId: input.dealId ?? null,
-    mimeType: "text/csv",
-    filename: `audit-export-${new Date().toISOString().split("T")[0]}.csv`,
-    requestedByUserId: ctx.user.userId,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "ExportArtifact",
-    entityId: artifact.id,
-    action: "packet.export.requested",
-    after: { type: "AUDIT_CSV", dealId: input.dealId ?? null },
+  const artifact = await db.$transaction(async (tx) => {
+    const created = await insertExportArtifact(
+      {
+        organizationId: input.orgId,
+        type: "AUDIT_CSV",
+        dealId: input.dealId ?? null,
+        mimeType: "text/csv",
+        filename: `audit-export-${new Date().toISOString().split("T")[0]}.csv`,
+        requestedByUserId: ctx.user.userId,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "ExportArtifact",
+      entityId: created.id,
+      action: "packet.export.requested",
+      after: { type: "AUDIT_CSV", dealId: input.dealId ?? null },
+    });
+    return created;
   });
 
   let finalRecord: ExportArtifactRecord;
@@ -343,35 +361,44 @@ export async function generateAuditCsvExport(input: {
 
     await uploadArtifact({ storageKey, body: csv, mimeType: "text/csv" });
 
-    const updated = await updateExportArtifactReady(artifact.id, input.orgId, {
-      storageKey,
-      mimeType: "text/csv",
-      filename: artifact.filename ?? `audit-${artifact.id}.csv`,
+    const updated = await db.$transaction(async (tx) => {
+      const ready = await updateExportArtifactReady(
+        artifact.id,
+        input.orgId,
+        {
+          storageKey,
+          mimeType: "text/csv",
+          filename: artifact.filename ?? `audit-${artifact.id}.csv`,
+        },
+        tx,
+      );
+      await appendTransactionalAudit(tx, {
+        orgId: input.orgId,
+        actor: { kind: "human", userId: ctx.user.userId },
+        entityType: "ExportArtifact",
+        entityId: artifact.id,
+        action: "packet.export.generated",
+        after: { type: "AUDIT_CSV", storageKey, status: "READY" },
+      });
+      return ready;
     });
 
     finalRecord = toRecord(updated);
-
-    await createAuditEvent({
-      orgId: input.orgId,
-      actorUserId: ctx.user.userId,
-      entityType: "ExportArtifact",
-      entityId: artifact.id,
-      action: "packet.export.generated",
-      after: { type: "AUDIT_CSV", storageKey, status: "READY" },
-    });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    const failed = await updateExportArtifactFailed(artifact.id, input.orgId, reason);
-    finalRecord = toRecord(failed);
-
-    await createAuditEvent({
-      orgId: input.orgId,
-      actorUserId: ctx.user.userId,
-      entityType: "ExportArtifact",
-      entityId: artifact.id,
-      action: "packet.export.failed",
-      after: { type: "AUDIT_CSV", failureReason: reason },
+    const failed = await db.$transaction(async (tx) => {
+      const row = await updateExportArtifactFailed(artifact.id, input.orgId, reason, tx);
+      await appendTransactionalAudit(tx, {
+        orgId: input.orgId,
+        actor: { kind: "human", userId: ctx.user.userId },
+        entityType: "ExportArtifact",
+        entityId: artifact.id,
+        action: "packet.export.failed",
+        after: { type: "AUDIT_CSV", failureReason: reason },
+      });
+      return row;
     });
+    finalRecord = toRecord(failed);
   }
 
   return finalRecord;
@@ -460,9 +487,9 @@ export async function getExportDownloadUrl(
 
   const url = await storageDownloadUrl(row.storageKey);
 
-  await createAuditEvent({
+  await writeStrictAudit({
     orgId,
-    actorUserId: ctx.user.userId,
+    actor: { kind: "human", userId: ctx.user.userId },
     entityType: "ExportArtifact",
     entityId: exportId,
     action: "packet.export.downloaded",

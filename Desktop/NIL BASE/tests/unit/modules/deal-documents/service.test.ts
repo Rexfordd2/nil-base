@@ -8,20 +8,32 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ForbiddenError, NotFoundError } from "@/lib/errors";
 
 // ── DB mock ──────────────────────────────────────────────────────────────────
-vi.mock("@/lib/database", () => ({
-  db: {
+vi.mock("@/lib/database", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db: any = {
     document: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
     deal: {
       findFirst: vi.fn(),
     },
-  },
-  withOrgScope: (orgId: string) => ({ organizationId: orgId }),
-}));
+    auditEvent: { create: vi.fn() },
+    outboxEvent: {
+      findUnique: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+    },
+    $transaction: async (fn: (tx: typeof db) => unknown) => fn(db),
+  };
+  return {
+    db,
+    withOrgScope: (orgId: string) => ({ organizationId: orgId }),
+  };
+});
 
 // ── Auth mock ─────────────────────────────────────────────────────────────────
 vi.mock("@/lib/auth", () => ({
@@ -41,6 +53,11 @@ vi.mock("@/lib/storage", () => ({
   buildStorageKey: vi.fn().mockReturnValue("orgs/aaa/deals/eee/uuid.pdf"),
 }));
 
+vi.mock("@/lib/jobs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/jobs")>();
+  return { ...actual, scheduleOutboxDispatch: vi.fn() };
+});
+
 // ── Logger mock ───────────────────────────────────────────────────────────────
 vi.mock("@/lib/observability", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -48,7 +65,6 @@ vi.mock("@/lib/observability", () => ({
 
 import { db } from "@/lib/database";
 import * as auth from "@/lib/auth";
-import * as auditModule from "@/modules/audit";
 import * as storage from "@/lib/storage";
 import {
   attachDocumentToDeal,
@@ -60,7 +76,6 @@ import {
 const mockDb = db as any;
 const mockDealFindFirst: ReturnType<typeof vi.fn> = mockDb.deal.findFirst;
 const mockRequireOrgAccess = vi.mocked(auth.requireOrgAccess);
-const mockCreateAudit = vi.mocked(auditModule.createAuditEvent);
 const mockGenerateDownloadUrl = vi.mocked(storage.generateDownloadUrl);
 
 const ORG_A = "aaa00000-0000-0000-0000-000000000001";
@@ -113,8 +128,10 @@ describe("attachDocumentToDeal", () => {
     const result = await attachDocumentToDeal(ORG_A, DOC_ID, DEAL_ID);
 
     expect(result.dealId).toBe(DEAL_ID);
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "document.linked" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "document.linked" }),
+      }),
     );
   });
 

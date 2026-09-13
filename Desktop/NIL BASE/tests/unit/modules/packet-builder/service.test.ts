@@ -16,8 +16,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 
 // ── DB mock ───────────────────────────────────────────────────────────────────
-vi.mock("@/lib/database", () => ({
-  db: {
+vi.mock("@/lib/database", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db: any = {
     packet: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
@@ -28,9 +29,20 @@ vi.mock("@/lib/database", () => ({
     },
     deal: { findFirst: vi.fn() },
     athlete: { findFirst: vi.fn() },
-  },
-  withOrgScope: (orgId: string) => ({ organizationId: orgId }),
-}));
+    auditEvent: { create: vi.fn() },
+    outboxEvent: {
+      findUnique: vi.fn(),
+      findMany: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+    },
+    $transaction: async (fn: (tx: typeof db) => unknown) => fn(db),
+  };
+  return {
+    db,
+    withOrgScope: (orgId: string) => ({ organizationId: orgId }),
+  };
+});
 
 // ── Auth mock ─────────────────────────────────────────────────────────────────
 vi.mock("@/lib/auth", () => ({ requireOrgAccess: vi.fn() }));
@@ -40,7 +52,11 @@ vi.mock("@/modules/audit", () => ({
   createAuditEvent: vi.fn(),
 }));
 
-// ── Logger mock ───────────────────────────────────────────────────────────────
+vi.mock("@/lib/jobs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/jobs")>();
+  return { ...actual, scheduleOutboxDispatch: vi.fn() };
+});
+
 vi.mock("@/lib/observability", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -255,8 +271,10 @@ describe("generatePacket", () => {
 
     expect(packet.version).toBe(1);
     expect(packet.orgId).toBe(ORG_A);
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "packet.generated" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "packet.generated" }),
+      }),
     );
   });
 
@@ -276,8 +294,10 @@ describe("generatePacket", () => {
     const packet = await generatePacket({ orgId: ORG_A, dealId: DEAL_ID });
 
     expect(packet.version).toBe(2);
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "packet.regenerated" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "packet.regenerated" }),
+      }),
     );
   });
 
@@ -291,8 +311,10 @@ describe("generatePacket", () => {
       generatePacket({ orgId: ORG_A, dealId: DEAL_ID }),
     ).rejects.toThrow(ValidationError);
 
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "packet.generation.denied" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "packet.generation.denied" }),
+      }),
     );
   });
 
@@ -387,8 +409,10 @@ describe("markPacketExported", () => {
 
     await markPacketExported({ orgId: ORG_A, packetId: PACKET_ID });
 
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "packet.exported" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "packet.exported" }),
+      }),
     );
   });
 

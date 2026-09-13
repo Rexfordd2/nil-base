@@ -73,6 +73,14 @@ export class ServiceError extends AppError {
   }
 }
 
+/** Thrown when a required related record is not available yet. Maps to HTTP 503 / webhook retry. */
+export class TransientDependencyError extends AppError {
+  constructor(message = "A required record is not available yet") {
+    super(message, "TRANSIENT_DEPENDENCY");
+    this.name = "TransientDependencyError";
+  }
+}
+
 /** Type guard: check if an unknown value is an AppError. */
 export function isAppError(err: unknown): err is AppError {
   return err instanceof AppError;

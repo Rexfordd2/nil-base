@@ -70,6 +70,12 @@ vi.mock("@/modules/audit", () => ({
   listAuditEvents: vi.fn().mockResolvedValue({ events: [], total: 0 }),
 }));
 
+vi.mock("@/modules/audit/transactional", () => ({
+  appendTransactionalAudit: mockCreateAuditEvent,
+  writeStrictAudit: mockCreateAuditEvent,
+  SYSTEM_ACTORS: {},
+}));
+
 vi.mock("@/modules/timeline", () => ({
   addTimelineEvent: mockAddTimelineEvent,
   createTimelineEvent: mockCreateTimelineEvent,
@@ -86,6 +92,7 @@ vi.mock("@/modules/notifications", () => ({
 vi.mock("@/lib/database", () => ({
   db: {
     packet: { findFirst: mockDbPacketFirst },
+    $transaction: async (fn: (tx: unknown) => unknown) => fn({}),
   },
   withOrgScope: (orgId: string) => ({ organizationId: orgId }),
 }));
@@ -213,7 +220,7 @@ describe("generatePacketExport audit events", () => {
     await generatePacketExport({ orgId: ORG_ID, packetId: PKT_ID, dealId: DEAL_ID, athleteId: ATH_ID });
 
     const requestedCall = mockCreateAuditEvent.mock.calls.find(
-      (c) => c[0].action === "packet.export.requested",
+      (c) => c[0]?.action === "packet.export.requested" || c[1]?.action === "packet.export.requested",
     );
     expect(requestedCall).toBeDefined();
   });
@@ -227,10 +234,10 @@ describe("generatePacketExport audit events", () => {
     await generatePacketExport({ orgId: ORG_ID, packetId: PKT_ID, dealId: DEAL_ID, athleteId: ATH_ID });
 
     const generatedCall = mockCreateAuditEvent.mock.calls.find(
-      (c) => c[0].action === "packet.export.generated",
+      (c) => c[0]?.action === "packet.export.generated" || c[1]?.action === "packet.export.generated",
     );
     expect(generatedCall).toBeDefined();
-    expect(generatedCall?.[0].after.status).toBe("READY");
+    expect((generatedCall?.[0]?.after ?? generatedCall?.[1]?.after)?.status).toBe("READY");
   });
 
   it("emits packet.export.failed and marks FAILED when storage throws", async () => {
@@ -245,7 +252,7 @@ describe("generatePacketExport audit events", () => {
     expect(result.failureReason).toBe("S3 unavailable");
 
     const failedCall = mockCreateAuditEvent.mock.calls.find(
-      (c) => c[0].action === "packet.export.failed",
+      (c) => c[0]?.action === "packet.export.failed" || c[1]?.action === "packet.export.failed",
     );
     expect(failedCall).toBeDefined();
   });

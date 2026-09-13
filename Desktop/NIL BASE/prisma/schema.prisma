@@ -216,6 +216,14 @@ model Organization {
   aiSuggestions       AiSuggestion[]
   orgConfig           OrgConfig?
   dealMetricEvents    DealMetricEvent[]
+  alumniPrograms      AlumniProgram[]
+  alumniSupporters    AlumniSupporter[]
+  alumniPreferences   AlumniPreference[]
+  alumniOpportunities AlumniOpportunity[]
+  alumniActivities    AlumniActivity[]
+  outboxEvents        OutboxEvent[]
+  workerJobClaims     WorkerJobClaim[]
+  membershipRevocations MembershipRevocation[]
 
   @@map("organizations")
 }
@@ -418,6 +426,9 @@ model Deal {
   revisions             DealRevision[]
   timelineEvents        TimelineEvent[]        @relation("DealTimelineEvents")
   portalTasks           PortalTask[]           @relation("DealPortalTasks")
+  alumniOpportunities   AlumniOpportunity[]
+
+  @@unique([organizationId, id])
 
   @@index([organizationId, status, updatedAt])
   @@index([organizationId, athleteId, createdAt])
@@ -696,6 +707,91 @@ model AuditEvent {
   @@map("audit_events")
 }
 
+/// Durable background-work record. Inserted in the same transaction as the
+/// business mutation and required audit event. A dispatcher leases rows and
+/// enqueues pg-boss jobs. Delivery is at-least-once; consumers must be idempotent.
+model OutboxEvent {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  eventKey       String
+  jobName        String
+  payload        Json
+  status         String
+  attempts       Int          @default(0)
+  maxAttempts    Int          @default(8)
+  availableAt    DateTime     @default(now())
+  leasedUntil    DateTime?
+  lastError      String?
+  dispatchedAt   DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, eventKey])
+  @@index([status, availableAt])
+  @@index([leasedUntil])
+  @@map("outbox_events")
+}
+
+/// Durable Clerk webhook receipt keyed by Svix event id. Acknowledge HTTP
+/// success only after this row exists, or after processing completed.
+model ClerkWebhookReceipt {
+  id             String    @id @default(uuid()) @db.Uuid
+  svixId         String    @unique
+  eventType      String
+  svixTimestamp  DateTime
+  payload        Json
+  status         String
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(8)
+  leasedUntil    DateTime?
+  lastError      String?
+  processedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, leasedUntil])
+  @@index([eventType, svixTimestamp])
+  @@map("clerk_webhook_receipts")
+}
+
+/// Atomic worker claim for at-least-once jobs. Unique per org/job/entity so
+/// two workers cannot persist conflicting extraction or summary results.
+model WorkerJobClaim {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  jobName        String
+  entityId       String       @db.Uuid
+  status         String
+  attempts       Int          @default(0)
+  leasedUntil    DateTime?
+  lastError      String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, jobName, entityId])
+  @@index([status, leasedUntil])
+  @@map("worker_job_claims")
+}
+
+/// Durable revocation watermark so an older Clerk membership upsert cannot
+/// restore access after a later webhook delete or authorized reconciliation.
+model MembershipRevocation {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  clerkUserId    String
+  revokedAt      DateTime
+  source         String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, clerkUserId])
+  @@index([clerkUserId])
+  @@map("membership_revocations")
+}
+
 /// In-app notification record. Persisted per recipient for operator and athlete portal feeds.
 /// Append-only: once created, only the `read` flag is updated by markNotificationRead.
 model Notification {
@@ -836,4 +932,130 @@ model OrgInvitation {
   @@index([organizationId, status])
   @@index([email, status])
   @@map("org_invitations")
+}
+
+/// Private program preferences. A preference is not verified school affiliation.
+model AlumniProgram {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @db.Uuid
+  name                 String
+  institution          String
+  sport                String
+  jurisdiction         String
+  level                String
+  givingUrl            String?
+  recipientName        String?
+  givingVerifiedAt     DateTime?
+  givingVerifiedById   String?  @db.Uuid
+  givingEvidence       String?
+  createdById          String   @db.Uuid
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  preferences          AlumniPreference[]
+  opportunities        AlumniOpportunity[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, institution, sport, name])
+  @@map("alumni_programs")
+}
+
+/// Consenting adult contact; never grants access to the operator workspace.
+model AlumniSupporter {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @db.Uuid
+  name                 String
+  email                String
+  kind                 String
+  company              String?
+  expertise            String?
+  relationshipNotes    String
+  consentNote          String
+  consentRecordedAt    DateTime @default(now())
+  adultAttestedAt      DateTime?
+  version              Int      @default(0)
+  archivedAt           DateTime?
+  createdById          String   @db.Uuid
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  preferences          AlumniPreference[]
+  opportunities        AlumniOpportunity[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, email])
+  activities           AlumniActivity[] @relation("AlumniActivityParticipant")
+  @@map("alumni_supporters")
+}
+
+model AlumniPreference {
+  organizationId String @db.Uuid
+  supporterId    String @db.Uuid
+  programId      String @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  supporter      AlumniSupporter @relation(fields: [organizationId, supporterId], references: [organizationId, id], onDelete: Restrict)
+  program        AlumniProgram @relation(fields: [organizationId, programId], references: [organizationId, id], onDelete: Restrict)
+
+  @@id([organizationId, supporterId, programId])
+  @@index([organizationId, programId])
+  @@map("alumni_preferences")
+}
+
+/// Internal coordination readiness is separate from external legal/association clearance.
+model AlumniOpportunity {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @db.Uuid
+  programId            String   @db.Uuid
+  supporterId          String   @db.Uuid
+  kind                 String
+  audience             String
+  title                String
+  description          String
+  location             String?
+  compensationCents    Int?
+  compensationBasis    String?
+  externalUrl          String?
+  businessPurpose      String?
+  deliverables         String?
+  status               String   @default("DRAFT")
+  version              Int      @default(0)
+  reviewNote           String?
+  policyReference      String?
+  reviewedAt           DateTime?
+  reviewedById         String?  @db.Uuid
+  dealId               String?  @unique @db.Uuid
+  createdById          String   @db.Uuid
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  program              AlumniProgram @relation(fields: [organizationId, programId], references: [organizationId, id], onDelete: Restrict)
+  supporter            AlumniSupporter @relation(fields: [organizationId, supporterId], references: [organizationId, id], onDelete: Restrict)
+  deal                 Deal? @relation(fields: [organizationId, dealId], references: [organizationId, id], onDelete: Restrict)
+  activities           AlumniActivity[]
+
+  @@unique([organizationId, id])
+  @@index([organizationId, status, updatedAt])
+  @@index([organizationId, programId, kind])
+  @@index([organizationId, supporterId])
+  @@map("alumni_opportunities")
+}
+
+/// A receipt here is a staff-recorded observation, never a payment-provider confirmation.
+model AlumniActivity {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  opportunityId  String   @db.Uuid
+  participantId  String?  @db.Uuid
+  kind           String
+  note           String
+  amountCents    Int?
+  evidenceUrl    String?
+  actorUserId    String   @db.Uuid
+  createdAt      DateTime @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  opportunity    AlumniOpportunity @relation(fields: [organizationId, opportunityId], references: [organizationId, id], onDelete: Restrict)
+  participant    AlumniSupporter? @relation("AlumniActivityParticipant", fields: [organizationId, participantId], references: [organizationId, id], onDelete: Restrict)
+
+  @@index([organizationId, opportunityId, createdAt])
+  @@map("alumni_activities")
 }

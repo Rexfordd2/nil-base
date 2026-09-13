@@ -6,7 +6,9 @@
  * WHERE clause. Cross-domain reads (deal, athlete, deliverables, documents,
  * risk issues) are also owned by this file to avoid circular imports.
  */
+import type { Prisma } from "@prisma/client";
 import { db, withOrgScope } from "@/lib/database";
+import { writeClient } from "@/lib/database/writes";
 import type { PacketSummaryJson, EvidenceChecklist, PacketManifest } from "./types";
 
 // ─── Packet reads ─────────────────────────────────────────────────────────────
@@ -163,8 +165,9 @@ export async function updatePacketExported(
   id: string,
   organizationId: string,
   exportedByUserId: string,
+  tx?: Prisma.TransactionClient,
 ): Promise<void> {
-  await db.packet.updateMany({
+  await writeClient(tx).packet.updateMany({
     where: { id, ...withOrgScope(organizationId) },
     data: {
       exportedAt: new Date(),

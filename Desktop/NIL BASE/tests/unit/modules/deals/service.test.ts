@@ -9,8 +9,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ForbiddenError, NotFoundError, ValidationError, InvalidTransitionError } from "@/lib/errors";
 
 // ── DB mock ──────────────────────────────────────────────────────────────────
-vi.mock("@/lib/database", () => ({
-  db: {
+vi.mock("@/lib/database", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db: any = {
     deal: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
@@ -28,9 +29,14 @@ vi.mock("@/lib/database", () => ({
       findFirst: vi.fn(),
       update: vi.fn(),
     },
-  },
-  withOrgScope: (orgId: string) => ({ organizationId: orgId }),
-}));
+    auditEvent: { create: vi.fn() },
+    $transaction: async (fn: (tx: typeof db) => unknown) => fn(db),
+  };
+  return {
+    db,
+    withOrgScope: (orgId: string) => ({ organizationId: orgId }),
+  };
+});
 
 // ── Auth mock ─────────────────────────────────────────────────────────────────
 vi.mock("@/lib/auth", () => ({
@@ -78,7 +84,6 @@ vi.mock("@/lib/observability", () => ({
 
 import { db } from "@/lib/database";
 import * as auth from "@/lib/auth";
-import * as auditModule from "@/modules/audit";
 import * as workflowModule from "@/modules/workflow";
 import * as reviewModule from "@/modules/review";
 import {
@@ -93,7 +98,6 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockDb = db as any;
 const mockRequireOrgAccess = vi.mocked(auth.requireOrgAccess);
-const mockCreateAudit = vi.mocked(auditModule.createAuditEvent);
 const mockIsValidTransition = vi.mocked(workflowModule.isValidTransition);
 const mockCanMarkDealReady = vi.mocked(reviewModule.canMarkDealReady);
 const mockCanSubmitDeal = vi.mocked(reviewModule.canSubmitDeal);
@@ -175,8 +179,10 @@ describe("createDeal", () => {
     });
 
     expect(result.id).toBe(DEAL_ID);
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "deal.created", entityId: DEAL_ID }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "deal.created", entityId: DEAL_ID }),
+      }),
     );
   });
 
@@ -409,8 +415,10 @@ describe("addDeliverable", () => {
     });
 
     expect(result.title).toBe("Instagram Post");
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "deliverable.added" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "deliverable.added" }),
+      }),
     );
   });
 
@@ -444,8 +452,10 @@ describe("transitionDealStatus — review gating", () => {
       transitionDealStatus(ORG_A, DEAL_ID, "READY"),
     ).rejects.toThrow(InvalidTransitionError);
 
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "deal.ready.denied" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "deal.ready.denied" }),
+      }),
     );
   });
 
@@ -479,8 +489,10 @@ describe("transitionDealStatus — review gating", () => {
       transitionDealStatus(ORG_A, DEAL_ID, "SUBMITTED"),
     ).rejects.toThrow(InvalidTransitionError);
 
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "deal.submission.denied" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "deal.submission.denied" }),
+      }),
     );
   });
 
@@ -496,10 +508,12 @@ describe("transitionDealStatus — review gating", () => {
       transitionDealStatus(ORG_A, DEAL_ID, "SUBMITTED"),
     ).rejects.toThrow(InvalidTransitionError);
 
-    expect(mockCreateAudit).toHaveBeenCalledWith(
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        action: "deal.submission.denied",
-        metadata: expect.objectContaining({ reasons: denialReasons }),
+        data: expect.objectContaining({
+          action: "deal.submission.denied",
+          metadata: expect.objectContaining({ reasons: denialReasons }),
+        }),
       }),
     );
   });

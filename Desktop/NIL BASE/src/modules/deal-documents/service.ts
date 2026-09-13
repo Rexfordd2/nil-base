@@ -11,17 +11,16 @@
  */
 import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError } from "@/lib/errors";
-import { auditFileUpload, createAuditEvent } from "@/modules/audit";
+import { appendTransactionalAudit } from "@/modules/audit/transactional";
+import { db } from "@/lib/database";
 import { buildStorageKey, generateUploadUrl, generateDownloadUrl } from "@/lib/storage";
-import { enqueueJob, JOB_NAMES } from "@/lib/jobs";
+import { JOB_NAMES, insertOutboxEvent, scheduleOutboxDispatch, OUTBOX_EVENT_KEYS } from "@/lib/jobs";
 import {
-  insertDocument,
   findDocumentById,
   findDocumentsByDeal,
   findDocumentsByAthlete,
   findDealByIdScoped,
   linkDocumentToDeal,
-  updateDocumentExtractionStatus,
 } from "./queries";
 import { requestUploadUrlSchema, linkDocumentSchema } from "./validators";
 import type { CreateDocumentInput, DocumentRecord, UploadUrlResult } from "./types";
@@ -93,23 +92,46 @@ export async function requestUploadUrl(input: CreateDocumentInput): Promise<Uplo
     sizeBytes: input.sizeBytes,
   });
 
-  const doc = await insertDocument({
-    organizationId: input.orgId,
-    athleteId: input.athleteId ?? null,
-    dealId: input.dealId ?? null,
-    filename: input.filename,
-    mimeType: input.mimeType,
-    sizeBytes: input.sizeBytes,
-    storageKey,
-    uploadedById: ctx.user.userId,
-  });
-
-  await auditFileUpload({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    documentId: doc.id,
-    linkedEntityType: input.dealId ? "DEAL" : "ATHLETE",
-    linkedEntityId: (input.dealId ?? input.athleteId) as string,
+  const doc = await db.$transaction(async (tx) => {
+    const created = await tx.document.create({
+      data: {
+        organizationId: input.orgId,
+        athleteId: input.athleteId ?? null,
+        dealId: input.dealId ?? null,
+        filename: input.filename,
+        mimeType: input.mimeType,
+        sizeBytes: input.sizeBytes,
+        storageKey,
+        extractionStatus: "PENDING",
+        uploadedById: ctx.user.userId,
+      },
+      select: {
+        id: true,
+        organizationId: true,
+        athleteId: true,
+        dealId: true,
+        filename: true,
+        mimeType: true,
+        sizeBytes: true,
+        storageKey: true,
+        extractionStatus: true,
+        uploadedById: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Document",
+      entityId: created.id,
+      action: "document.uploaded",
+      after: {
+        linkedEntityType: input.dealId ? "DEAL" : "ATHLETE",
+        linkedEntityId: (input.dealId ?? input.athleteId) as string,
+      },
+    });
+    return created;
   });
 
   return {
@@ -126,40 +148,59 @@ export async function confirmUpload(
   documentId: string,
   orgId: string,
 ): Promise<DocumentRecord> {
-  await requireOrgAccess(orgId, "document:upload");
+  const ctx = await requireOrgAccess(orgId, "document:upload");
 
   const doc = await findDocumentById(documentId, orgId);
   if (!doc) throw new NotFoundError("Document", documentId);
 
-  // Enqueue AI extraction when the document is attached to a deal.
-  // Failures are non-blocking: the upload is confirmed regardless and the
-  // document status remains PENDING so it can be retried.
-  if (doc.dealId) {
-    try {
-      await updateDocumentExtractionStatus(documentId, orgId, "PROCESSING");
-      await enqueueJob(JOB_NAMES.DOCUMENT_EXTRACT, {
-        documentId,
-        dealId: doc.dealId,
-        orgId,
-      });
-    } catch (enqueueErr) {
-      console.error("[deal-documents] failed to enqueue extraction job", {
-        documentId,
-        error: String(enqueueErr),
-      });
-      // Reset to PENDING so operator knows extraction hasn't run.
-      await updateDocumentExtractionStatus(documentId, orgId, "PENDING").catch(
-        (resetErr: unknown) => {
-          console.error("[deal-documents] failed to reset extraction status to PENDING", {
-            documentId,
-            error: String(resetErr),
-          });
-        },
-      );
-    }
+  if (!doc.dealId) {
+    return toDocumentRecord(doc);
   }
 
-  return toDocumentRecord(doc);
+  const confirmed = await db.$transaction(async (tx) => {
+    await tx.document.updateMany({
+      where: { id: documentId, organizationId: orgId },
+      data: { extractionStatus: "PROCESSING" },
+    });
+    await insertOutboxEvent(tx, {
+      organizationId: orgId,
+      eventKey: OUTBOX_EVENT_KEYS.documentExtract(documentId),
+      jobName: JOB_NAMES.DOCUMENT_EXTRACT,
+      payload: {
+        documentId,
+        dealId: doc.dealId as string,
+        orgId,
+      },
+    });
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Document",
+      entityId: documentId,
+      action: "document.extract.queued",
+      after: { dealId: doc.dealId, extractionStatus: "PROCESSING" },
+    });
+    const updated = await tx.document.findFirst({
+      where: { id: documentId, organizationId: orgId },
+      select: {
+        id: true,
+        organizationId: true,
+        athleteId: true,
+        dealId: true,
+        filename: true,
+        mimeType: true,
+        sizeBytes: true,
+        storageKey: true,
+        extractionStatus: true,
+        uploadedById: true,
+        createdAt: true,
+      },
+    });
+    return updated;
+  });
+
+  scheduleOutboxDispatch();
+  return toDocumentRecord(confirmed ?? { ...doc, extractionStatus: "PROCESSING" });
 }
 
 // ─── getDownloadUrl ───────────────────────────────────────────────────────────
@@ -198,15 +239,17 @@ export async function attachDocumentToDeal(
   const deal = await findDealByIdScoped(parsed.data.dealId, orgId);
   if (!deal) throw new NotFoundError("Deal", parsed.data.dealId);
 
-  const linked = await linkDocumentToDeal(documentId, dealId, orgId);
-
-  await createAuditEvent({
-    orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Document",
-    entityId: documentId,
-    action: "document.linked",
-    after: { dealId, filename: linked.filename },
+  const linked = await db.$transaction(async (tx) => {
+    const updated = await linkDocumentToDeal(documentId, dealId, orgId, tx);
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Document",
+      entityId: documentId,
+      action: "document.linked",
+      after: { dealId, filename: updated.filename },
+    });
+    return updated;
   });
 
   return toDocumentRecord(linked);

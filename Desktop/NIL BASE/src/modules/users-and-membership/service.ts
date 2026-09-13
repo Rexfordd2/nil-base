@@ -24,10 +24,12 @@ import {
   findMembershipsByUserId,
   upsertMembership,
   deleteMembership,
+  deleteMembershipsByUserId,
   setUserActiveOrg,
   findOrgByClerkOrgId,
   findPendingInvitationByOrgAndEmail,
   markInvitationAccepted,
+  findMembershipsWithClerkUserForOrg,
 } from "./queries";
 
 export async function upsertUserFromClerk(
@@ -212,4 +214,28 @@ export async function removeMembershipFromClerkWebhook(
   if (!user) return;
 
   await deleteMembership(org.id, user.id);
+}
+
+/**
+ * deprovisionUserFromClerkWebhook — least-privilege cleanup when Clerk reports
+ * user.deleted. We keep the local user record for historical foreign-key
+ * references, but remove org access immediately.
+ */
+export async function deprovisionUserFromClerkWebhook(
+  clerkUserId: string,
+): Promise<boolean> {
+  const user = await findUserByClerkId(clerkUserId);
+  if (!user) return false;
+
+  await deleteMembershipsByUserId(user.id);
+  await setUserActiveOrg(user.id, null);
+  return true;
+}
+
+export async function listMembershipsWithClerkUserForOrg(organizationId: string) {
+  return findMembershipsWithClerkUserForOrg(organizationId);
+}
+
+export async function resolveOrgByClerkOrgId(clerkOrgId: string) {
+  return findOrgByClerkOrgId(clerkOrgId);
 }

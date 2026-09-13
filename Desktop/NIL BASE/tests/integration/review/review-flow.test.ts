@@ -14,8 +14,9 @@ import { InvalidTransitionError } from "@/lib/errors";
 
 // ── DB mock ───────────────────────────────────────────────────────────────────
 
-vi.mock("@/lib/database", () => ({
-  db: {
+vi.mock("@/lib/database", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db: any = {
     riskIssue: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -39,9 +40,14 @@ vi.mock("@/lib/database", () => ({
     packet: {
       count: vi.fn(),
     },
-  },
-  withOrgScope: (orgId: string) => ({ organizationId: orgId }),
-}));
+    auditEvent: { create: vi.fn() },
+    $transaction: async (fn: (tx: typeof db) => unknown) => fn(db),
+  };
+  return {
+    db,
+    withOrgScope: (orgId: string) => ({ organizationId: orgId }),
+  };
+});
 
 vi.mock("@/lib/auth", () => ({ requireOrgAccess: vi.fn() }));
 vi.mock("@/modules/audit", () => ({
@@ -187,8 +193,10 @@ describe("Reviewer workflow flow", () => {
 
     await assignReviewerToDeal({ orgId: ORG, dealId: DEAL, reviewerUserId: REVIEWER });
 
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "review.assigned" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "review.assigned" }),
+      }),
     );
 
     // Step 2: Reviewer creates a HIGH risk issue
@@ -206,8 +214,10 @@ describe("Reviewer workflow flow", () => {
 
     expect(issue.status).toBe("OPEN");
     expect(issue.severity).toBe("HIGH");
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "risk-issue.created" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "risk-issue.created" }),
+      }),
     );
 
     // Step 3: canMarkDealReady is blocked (open issue)
@@ -234,8 +244,10 @@ describe("Reviewer workflow flow", () => {
     });
 
     expect(resolved.status).toBe("RESOLVED");
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "risk-issue.resolved" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "risk-issue.resolved" }),
+      }),
     );
 
     // Step 5: Now canMarkDealReady should be allowed
@@ -272,8 +284,10 @@ describe("Reviewer workflow flow", () => {
       resolutionNote: "Risk accepted by counsel",
     });
 
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "risk-issue.dismissed" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "risk-issue.dismissed" }),
+      }),
     );
 
     // Now submission is unblocked (issue gone, packet exists)
@@ -320,8 +334,10 @@ describe("Reviewer workflow flow", () => {
       transitionDealStatus(ORG, DEAL, "READY"),
     ).rejects.toBeInstanceOf(InvalidTransitionError);
 
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "deal.ready.denied" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "deal.ready.denied" }),
+      }),
     );
   });
 });

@@ -10,7 +10,7 @@
 import { requireOrgAccess } from "@/lib/auth";
 import { requireAthletePortalContext } from "@/lib/auth/require-athlete-portal-context";
 import { NotFoundError, ValidationError, ForbiddenError } from "@/lib/errors";
-import { createAuditEvent } from "@/modules/audit";
+import { appendTransactionalAudit } from "@/modules/audit/transactional";
 import { createTimelineEvent } from "@/modules/timeline";
 import { emitWorkflowNotification, NOTIFICATION_TYPES } from "@/modules/notifications";
 import { generateUploadUrl, buildStorageKey } from "@/lib/storage";
@@ -134,33 +134,38 @@ export async function createMissingItemTask(
     throw new NotFoundError("Deal", parsed.data.dealId);
   }
 
-  const task = await insertPortalTask({
-    organizationId: input.orgId,
-    athleteId: parsed.data.athleteId,
-    dealId: parsed.data.dealId,
-    packetId: parsed.data.packetId ?? null,
-    type: parsed.data.type,
-    title: parsed.data.title,
-    description: parsed.data.description ?? null,
-    checklistCode: parsed.data.checklistCode ?? null,
-    requestedDocumentLabel: parsed.data.requestedDocumentLabel ?? null,
-    requiresApproval: parsed.data.requiresApproval,
-    dueDate: parsed.data.dueDate ?? null,
-    createdByUserId: ctx.user.userId,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "PortalTask",
-    entityId: task.id,
-    action: "portal.task.created",
-    after: {
-      athleteId: task.athleteId,
-      dealId: task.dealId,
-      type: task.type,
-      title: task.title,
-    },
+  const task = await db.$transaction(async (tx) => {
+    const created = await insertPortalTask(
+      {
+        organizationId: input.orgId,
+        athleteId: parsed.data.athleteId,
+        dealId: parsed.data.dealId,
+        packetId: parsed.data.packetId ?? null,
+        type: parsed.data.type,
+        title: parsed.data.title,
+        description: parsed.data.description ?? null,
+        checklistCode: parsed.data.checklistCode ?? null,
+        requestedDocumentLabel: parsed.data.requestedDocumentLabel ?? null,
+        requiresApproval: parsed.data.requiresApproval,
+        dueDate: parsed.data.dueDate ?? null,
+        createdByUserId: ctx.user.userId,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "PortalTask",
+      entityId: created.id,
+      action: "portal.task.created",
+      after: {
+        athleteId: created.athleteId,
+        dealId: created.dealId,
+        type: created.type,
+        title: created.title,
+      },
+    });
+    return created;
   });
 
   await createTimelineEvent({
@@ -332,36 +337,36 @@ export async function submitMissingItemEvidence(
     sizeBytes: parsed.data.sizeBytes,
   });
 
-  // Create the Document record linked to this portal task + athlete + deal.
-  await db.document.create({
-    data: {
-      id: documentId,
-      organizationId: orgId,
-      athleteId: portalCtx.athleteId,
-      dealId: parsed.data.dealId,
-      portalTaskId: task.id,
-      submittedByAthleteUserId: portalCtx.userId,
-      filename: parsed.data.filename,
-      mimeType: parsed.data.mimeType,
-      sizeBytes: parsed.data.sizeBytes,
-      storageKey,
-      extractionStatus: "PENDING",
-      uploadedById: portalCtx.userId,
-    },
-  });
-
-  await createAuditEvent({
-    orgId,
-    actorUserId: portalCtx.userId,
-    entityType: "Document",
-    entityId: documentId,
-    action: "portal.evidence.submitted",
-    after: {
-      taskId: task.id,
-      athleteId: portalCtx.athleteId,
-      dealId: parsed.data.dealId,
-      filename: parsed.data.filename,
-    },
+  await db.$transaction(async (tx) => {
+    await tx.document.create({
+      data: {
+        id: documentId,
+        organizationId: orgId,
+        athleteId: portalCtx.athleteId,
+        dealId: parsed.data.dealId,
+        portalTaskId: task.id,
+        submittedByAthleteUserId: portalCtx.userId,
+        filename: parsed.data.filename,
+        mimeType: parsed.data.mimeType,
+        sizeBytes: parsed.data.sizeBytes,
+        storageKey,
+        extractionStatus: "PENDING",
+        uploadedById: portalCtx.userId,
+      },
+    });
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: portalCtx.userId },
+      entityType: "Document",
+      entityId: documentId,
+      action: "portal.evidence.submitted",
+      after: {
+        taskId: task.id,
+        athleteId: portalCtx.athleteId,
+        dealId: parsed.data.dealId,
+        filename: parsed.data.filename,
+      },
+    });
   });
 
   await createTimelineEvent({
@@ -426,19 +431,21 @@ export async function approveAthleteAction(
     throw new ValidationError(`Task is already ${task.status}.`);
   }
 
-  const updated = await updatePortalTaskComplete(parsed.data.taskId, orgId);
-
-  await createAuditEvent({
-    orgId,
-    actorUserId: portalCtx.userId,
-    entityType: "PortalTask",
-    entityId: task.id,
-    action: "portal.action.approved",
-    after: {
-      athleteId: portalCtx.athleteId,
-      dealId: parsed.data.dealId,
-      taskId: task.id,
-    },
+  const updated = await db.$transaction(async (tx) => {
+    const completed = await updatePortalTaskComplete(parsed.data.taskId, orgId, tx);
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: portalCtx.userId },
+      entityType: "PortalTask",
+      entityId: task.id,
+      action: "portal.action.approved",
+      after: {
+        athleteId: portalCtx.athleteId,
+        dealId: parsed.data.dealId,
+        taskId: task.id,
+      },
+    });
+    return completed;
   });
 
   await createTimelineEvent({
@@ -493,19 +500,26 @@ export async function rejectAthleteSubmission(
     throw new ValidationError(`Task is already ${task.status}.`);
   }
 
-  const updated = await updatePortalTaskRejected(parsed.data.taskId, orgId, parsed.data.rejectionReason);
-
-  await createAuditEvent({
-    orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "PortalTask",
-    entityId: task.id,
-    action: "portal.evidence.rejected",
-    after: {
-      dealId: parsed.data.dealId,
-      taskId: task.id,
-      rejectionReason: parsed.data.rejectionReason,
-    },
+  const updated = await db.$transaction(async (tx) => {
+    const rejected = await updatePortalTaskRejected(
+      parsed.data.taskId,
+      orgId,
+      parsed.data.rejectionReason,
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "PortalTask",
+      entityId: task.id,
+      action: "portal.evidence.rejected",
+      after: {
+        dealId: parsed.data.dealId,
+        taskId: task.id,
+        rejectionReason: parsed.data.rejectionReason,
+      },
+    });
+    return rejected;
   });
 
   await createTimelineEvent({
@@ -558,15 +572,17 @@ export async function markTaskSatisfied(
     throw new ValidationError(`Task is already ${task.status}.`);
   }
 
-  const updated = await updatePortalTaskComplete(taskId, orgId);
-
-  await createAuditEvent({
-    orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "PortalTask",
-    entityId: taskId,
-    action: "portal.task.satisfied",
-    after: { taskId, dealId: task.dealId },
+  const updated = await db.$transaction(async (tx) => {
+    const completed = await updatePortalTaskComplete(taskId, orgId, tx);
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "PortalTask",
+      entityId: taskId,
+      action: "portal.task.satisfied",
+      after: { taskId, dealId: task.dealId },
+    });
+    return completed;
   });
 
   return toRecord(updated);

@@ -11,31 +11,52 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const {
   mockDbDocumentFindFirst,
-  mockCreateAuditEvent,
+  mockWriteStrictAudit,
+  mockAppendTransactionalAudit,
   mockUpdateDocumentExtractionStatus,
   mockGenerateDownloadUrl,
   mockBuildAiContextForDeal,
   mockExtractDocumentTerms,
   mockExtractDocumentClauses,
   mockPersistDocumentExtractionResults,
+  mockClaimWorkerJob,
+  mockCompleteWorkerJob,
+  mockFailWorkerJob,
 } = vi.hoisted(() => ({
   mockDbDocumentFindFirst: vi.fn(),
-  mockCreateAuditEvent: vi.fn(),
+  mockWriteStrictAudit: vi.fn(),
+  mockAppendTransactionalAudit: vi.fn(),
   mockUpdateDocumentExtractionStatus: vi.fn(),
   mockGenerateDownloadUrl: vi.fn(),
   mockBuildAiContextForDeal: vi.fn(),
   mockExtractDocumentTerms: vi.fn(),
   mockExtractDocumentClauses: vi.fn(),
   mockPersistDocumentExtractionResults: vi.fn(),
+  mockClaimWorkerJob: vi.fn(),
+  mockCompleteWorkerJob: vi.fn(),
+  mockFailWorkerJob: vi.fn(),
 }));
 
 vi.mock("@/lib/database", () => ({
-  db: { document: { findFirst: mockDbDocumentFindFirst } },
+  db: {
+    document: { findFirst: mockDbDocumentFindFirst },
+    $transaction: async (fn: (tx: { auditEvent: { count: () => Promise<number> } }) => unknown) =>
+      fn({ auditEvent: { count: async () => 0 } }),
+  },
   withOrgScope: (orgId: string) => ({ organizationId: orgId }),
 }));
 
-vi.mock("@/modules/audit", () => ({
-  createAuditEvent: mockCreateAuditEvent,
+vi.mock("@/modules/audit/transactional", () => ({
+  writeStrictAudit: mockWriteStrictAudit,
+  appendTransactionalAudit: mockAppendTransactionalAudit,
+  SYSTEM_ACTORS: { DOCUMENT_EXTRACT_WORKER: "DOCUMENT_EXTRACT_WORKER" },
+}));
+
+vi.mock("@/lib/jobs/worker-claim", () => ({
+  claimWorkerJob: mockClaimWorkerJob,
+  completeWorkerJob: mockCompleteWorkerJob,
+  failWorkerJob: mockFailWorkerJob,
+  WORKER_CLAIM_JOBS: { DOCUMENT_EXTRACT: "document.extract", PACKET_AI_SUMMARY: "packet.ai-summary" },
 }));
 
 vi.mock("@/modules/ai-assist/queries", () => ({
@@ -53,7 +74,7 @@ vi.mock("@/modules/ai-assist/service", () => ({
   persistDocumentExtractionResults: mockPersistDocumentExtractionResults,
 }));
 
-import { handleDocumentExtract } from "../../../../worker/handlers/document-extract";
+import { handleDocumentExtract } from "@/worker/handlers/document-extract";
 
 const DOC_ID  = "00000000-0000-0000-0000-000000000001";
 const DEAL_ID = "00000000-0000-0000-0000-000000000002";
@@ -71,22 +92,27 @@ function makeJob(overrides?: Record<string, string>) {
   };
 }
 
-function makeDoc(overrides?: Partial<{ dealId: string | null; mimeType: string }>) {
+function makeDoc(overrides?: Partial<{ dealId: string | null; mimeType: string; extractionStatus: string }>) {
   return {
     id: DOC_ID,
     storageKey: `orgs/${ORG_ID}/deals/${DEAL_ID}/contract.txt`,
     mimeType: "text/plain",
     filename: "contract.txt",
     dealId: DEAL_ID,
+    extractionStatus: "PROCESSING",
     ...overrides,
   };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockCreateAuditEvent.mockResolvedValue(undefined);
+  mockWriteStrictAudit.mockResolvedValue(undefined);
+  mockAppendTransactionalAudit.mockResolvedValue(undefined);
   mockUpdateDocumentExtractionStatus.mockResolvedValue(undefined);
   mockPersistDocumentExtractionResults.mockResolvedValue(undefined);
+  mockClaimWorkerJob.mockResolvedValue({ outcome: "claimed", claimId: "claim-1" });
+  mockCompleteWorkerJob.mockResolvedValue(undefined);
+  mockFailWorkerJob.mockResolvedValue(undefined);
 });
 
 // ─── Payload validation ───────────────────────────────────────────────────────
@@ -113,7 +139,7 @@ describe("handleDocumentExtract — document not found", () => {
 
     await handleDocumentExtract(makeJob());
 
-    const failedAudit = mockCreateAuditEvent.mock.calls.find(
+    const failedAudit = mockWriteStrictAudit.mock.calls.find(
       (c) => c[0].action === "ai.extraction.failed",
     );
     expect(failedAudit).toBeDefined();
@@ -130,7 +156,7 @@ describe("handleDocumentExtract — dealId mismatch", () => {
 
     await handleDocumentExtract(makeJob({ dealId: DEAL_ID }));
 
-    const failedAudit = mockCreateAuditEvent.mock.calls.find(
+    const failedAudit = mockWriteStrictAudit.mock.calls.find(
       (c) => c[0].action === "ai.extraction.failed",
     );
     expect(failedAudit).toBeDefined();
@@ -171,5 +197,16 @@ describe("handleDocumentExtract — dealId mismatch", () => {
 
     expect(mockBuildAiContextForDeal).toHaveBeenCalledWith(ORG_ID, DEAL_ID);
     expect(mockPersistDocumentExtractionResults).toHaveBeenCalled();
+  });
+
+  it("skips duplicate delivery when extraction is already DONE", async () => {
+    mockDbDocumentFindFirst.mockResolvedValueOnce(makeDoc({ extractionStatus: "DONE" }));
+    mockClaimWorkerJob.mockResolvedValueOnce({ outcome: "already_done" });
+
+    await handleDocumentExtract(makeJob());
+
+    expect(mockWriteStrictAudit).not.toHaveBeenCalled();
+    expect(mockBuildAiContextForDeal).not.toHaveBeenCalled();
+    expect(mockPersistDocumentExtractionResults).not.toHaveBeenCalled();
   });
 });

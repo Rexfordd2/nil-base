@@ -17,18 +17,18 @@
 import { requireOrgAccess } from "@/lib/auth";
 import { recordMetricEvent } from "@/modules/analytics";
 import { NotFoundError, ValidationError } from "@/lib/errors";
-import { createAuditEvent } from "@/modules/audit";
+import { appendTransactionalAudit, writeStrictAudit } from "@/modules/audit/transactional";
+import { db } from "@/lib/database";
 import { createTimelineEvent } from "@/modules/timeline";
 import { emitWorkflowNotification, NOTIFICATION_TYPES } from "@/modules/notifications";
 import { computeCompleteness } from "@/lib/completeness";
-import { enqueueJob, JOB_NAMES } from "@/lib/jobs";
+import { JOB_NAMES, insertOutboxEvent, scheduleOutboxDispatch, OUTBOX_EVENT_KEYS } from "@/lib/jobs";
 import {
   findPacketById,
   findLatestPacketForDeal as queryLatestPacket,
   findPacketsByDeal,
   countPacketsForDeal,
   getNextPacketVersion,
-  insertPacket,
   updatePacketExported,
   findDealForPacket,
   findAthleteForPacket,
@@ -386,9 +386,9 @@ export async function generatePacket(
 
   const gate = await canGeneratePacket(input.orgId, parsed.data.dealId);
   if (!gate.allowed) {
-    await createAuditEvent({
+    await writeStrictAudit({
       orgId: input.orgId,
-      actorUserId: ctx.user.userId,
+      actor: { kind: "human", userId: ctx.user.userId },
       entityType: "Packet",
       entityId: parsed.data.dealId,
       action: "packet.generation.denied",
@@ -416,31 +416,63 @@ export async function generatePacket(
   const currentRevisionNumber =
     deal.revisions.length > 0 ? deal.revisions[0]!.revisionNumber : null;
 
-  const row = await insertPacket({
-    organizationId: input.orgId,
-    dealId: parsed.data.dealId,
-    version,
-    summaryJson,
-    evidenceChecklistJson,
-    manifestJson,
-    includedDocumentIds,
-    dealRevisionNumber: currentRevisionNumber,
-    generatedById: ctx.user.userId,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Packet",
-    entityId: row.id,
-    action: isRegeneration ? "packet.regenerated" : "packet.generated",
-    after: {
-      dealId: parsed.data.dealId,
-      version,
-      includedDocumentCount: includedDocumentIds.length,
-      dealRevisionNumber: currentRevisionNumber,
-      evidenceIsReady: evidenceChecklistJson.isReady,
-    },
+  const row = await db.$transaction(async (tx) => {
+    const created = await tx.packet.create({
+      data: {
+        organizationId: input.orgId,
+        dealId: parsed.data.dealId,
+        version,
+        summaryJson: summaryJson as never,
+        evidenceChecklistJson: evidenceChecklistJson as never,
+        manifestJson: manifestJson as never,
+        includedDocumentIds: includedDocumentIds as never,
+        dealRevisionNumber: currentRevisionNumber,
+        generatedById: ctx.user.userId,
+      },
+      select: {
+        id: true,
+        organizationId: true,
+        dealId: true,
+        version: true,
+        summary: true,
+        summaryJson: true,
+        summaryAiGenerated: true,
+        evidenceChecklistJson: true,
+        manifestJson: true,
+        includedDocumentIds: true,
+        dealRevisionNumber: true,
+        generatedById: true,
+        exportedAt: true,
+        exportedByUserId: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Packet",
+      entityId: created.id,
+      action: isRegeneration ? "packet.regenerated" : "packet.generated",
+      after: {
+        dealId: parsed.data.dealId,
+        version,
+        includedDocumentCount: includedDocumentIds.length,
+        dealRevisionNumber: currentRevisionNumber,
+        evidenceIsReady: evidenceChecklistJson.isReady,
+      },
+    });
+    await insertOutboxEvent(tx, {
+      organizationId: input.orgId,
+      eventKey: OUTBOX_EVENT_KEYS.packetAiSummary(created.id),
+      jobName: JOB_NAMES.PACKET_AI_SUMMARY,
+      payload: {
+        packetId: created.id,
+        dealId: parsed.data.dealId,
+        orgId: input.orgId,
+      },
+    });
+    return created;
   });
 
   await createTimelineEvent({
@@ -466,17 +498,8 @@ export async function generatePacket(
     });
   }
 
-  // Enqueue AI summary drafting as a background job (non-blocking).
-  enqueueJob(JOB_NAMES.PACKET_AI_SUMMARY, {
-    packetId: row.id,
-    dealId: parsed.data.dealId,
-    orgId: input.orgId,
-  }).catch((err: unknown) => {
-    console.error("[packet-builder] failed to enqueue AI summary job", {
-      packetId: row.id,
-      error: String(err),
-    });
-  });
+  // Dispatch AI summary drafting after the packet, audit, and outbox row commit.
+  scheduleOutboxDispatch();
 
   // Analytics: PACKET_FIRST_GENERATED recorded once per deal.
   void recordMetricEvent(
@@ -582,19 +605,20 @@ export async function markPacketExported(
   const existing = await findPacketById(parsed.data.packetId, input.orgId);
   if (!existing) throw new NotFoundError("Packet", parsed.data.packetId);
 
-  await updatePacketExported(parsed.data.packetId, input.orgId, ctx.user.userId);
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Packet",
-    entityId: parsed.data.packetId,
-    action: "packet.exported",
-    after: {
-      dealId: existing.dealId,
-      version: existing.version,
-      exportedByUserId: ctx.user.userId,
-    },
+  await db.$transaction(async (tx) => {
+    await updatePacketExported(parsed.data.packetId, input.orgId, ctx.user.userId, tx);
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Packet",
+      entityId: parsed.data.packetId,
+      action: "packet.exported",
+      after: {
+        dealId: existing.dealId,
+        version: existing.version,
+        exportedByUserId: ctx.user.userId,
+      },
+    });
   });
 }
 

@@ -2,7 +2,9 @@
  * PRIVATE — do not import from outside this module.
  * Every query MUST include organizationId in the WHERE clause.
  */
+import type { Prisma } from "@prisma/client";
 import { db, withOrgScope } from "@/lib/database";
+import { writeClient } from "@/lib/database/writes";
 import type {
   AiRunJobType,
   AiRunStatus,
@@ -12,15 +14,18 @@ import type {
 
 // ─── AiRun writes ─────────────────────────────────────────────────────────────
 
-export async function insertAiRun(data: {
-  organizationId: string;
-  jobType: AiRunJobType;
-  documentId?: string | null;
-  dealId?: string | null;
-  packetId?: string | null;
-  inputContextJson?: Record<string, unknown> | null;
-}) {
-  return db.aiRun.create({
+export async function insertAiRun(
+  data: {
+    organizationId: string;
+    jobType: AiRunJobType;
+    documentId?: string | null;
+    dealId?: string | null;
+    packetId?: string | null;
+    inputContextJson?: Record<string, unknown> | null;
+  },
+  tx?: Prisma.TransactionClient,
+) {
+  return writeClient(tx).aiRun.create({
     data: {
       organizationId: data.organizationId,
       jobType: data.jobType as never,
@@ -56,8 +61,9 @@ export async function updateAiRun(
     latencyMs?: number | null;
     failureReason?: string | null;
   },
+  tx?: Prisma.TransactionClient,
 ) {
-  return db.aiRun.update({
+  return writeClient(tx).aiRun.update({
     where: { id },
     data: {
       status: data.status as never,
@@ -96,11 +102,14 @@ export async function insertAiSuggestions(
     content: string;
     sourceSnippet?: string | null;
   }>,
+  tx?: Prisma.TransactionClient,
 ) {
   if (suggestions.length === 0) return [];
-  return db.$transaction(
-    suggestions.map((s) =>
-      db.aiSuggestion.create({
+  const client = writeClient(tx);
+  const rows = [];
+  for (const s of suggestions) {
+    rows.push(
+      await client.aiSuggestion.create({
         data: {
           organizationId: s.organizationId,
           runId: s.runId,
@@ -115,8 +124,9 @@ export async function insertAiSuggestions(
         },
         select: { id: true, kind: true, label: true, status: true },
       }),
-    ),
-  );
+    );
+  }
+  return rows;
 }
 
 export async function updateAiSuggestionStatus(
@@ -279,8 +289,9 @@ export async function updateDocumentExtractionStatus(
   documentId: string,
   organizationId: string,
   status: "PENDING" | "PROCESSING" | "DONE" | "FAILED",
+  tx?: Prisma.TransactionClient,
 ) {
-  return db.document.updateMany({
+  return writeClient(tx).document.updateMany({
     where: { id: documentId, organizationId },
     data: { extractionStatus: status as never },
   });
@@ -305,5 +316,16 @@ export async function updatePacketAiSummary(
       summarySourceSnippets: data.summarySourceSnippets as never,
       aiSuggestionId: data.aiSuggestionId,
     },
+  });
+}
+
+export async function markPacketSummaryAiGenerated(
+  packetId: string,
+  organizationId: string,
+  tx?: Prisma.TransactionClient,
+) {
+  return writeClient(tx).packet.updateMany({
+    where: { id: packetId, organizationId },
+    data: { summaryAiGenerated: true },
   });
 }

@@ -13,7 +13,9 @@
  */
 import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError, InvalidTransitionError } from "@/lib/errors";
-import { createAuditEvent, auditStatusChange } from "@/modules/audit";
+import { createAuditEvent } from "@/modules/audit";
+import { appendTransactionalAudit, writeStrictAudit } from "@/modules/audit/transactional";
+import { db } from "@/lib/database";
 import { isValidTransitionWithConfig } from "@/modules/workflow";
 import { getOrgConfig } from "@/modules/orgs";
 import { canMarkDealReady, canSubmitDeal } from "@/modules/review";
@@ -193,35 +195,40 @@ export async function createDeal(input: CreateDealInput): Promise<DealSummary> {
     );
   }
 
-  const row = await insertDeal({
-    organizationId: input.orgId,
-    athleteId: parsed.data.athleteId,
-    title: parsed.data.title,
-    category: parsed.data.category,
-    status: "DRAFT",
-    sourceTag: parsed.data.sourceTag,
-    counterpartyName: parsed.data.counterpartyName,
-    counterpartyType: parsed.data.counterpartyType ?? null,
-    compensationValue: parsed.data.compensationValue ?? null,
-    compensationStructure: parsed.data.compensationStructure ?? null,
-    startDate: parsed.data.startDate ?? null,
-    endDate: parsed.data.endDate ?? null,
-    dueDate: parsed.data.dueDate ?? null,
-    createdById: ctx.user.userId,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Deal",
-    entityId: row.id,
-    action: "deal.created",
-    after: {
-      title: row.title,
-      category: row.category,
-      status: row.status,
-      counterpartyName: row.counterpartyName,
-    },
+  const row = await db.$transaction(async (tx) => {
+    const created = await insertDeal(
+      {
+        organizationId: input.orgId,
+        athleteId: parsed.data.athleteId,
+        title: parsed.data.title,
+        category: parsed.data.category,
+        status: "DRAFT",
+        sourceTag: parsed.data.sourceTag,
+        counterpartyName: parsed.data.counterpartyName,
+        counterpartyType: parsed.data.counterpartyType ?? null,
+        compensationValue: parsed.data.compensationValue ?? null,
+        compensationStructure: parsed.data.compensationStructure ?? null,
+        startDate: parsed.data.startDate ?? null,
+        endDate: parsed.data.endDate ?? null,
+        dueDate: parsed.data.dueDate ?? null,
+        createdById: ctx.user.userId,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Deal",
+      entityId: created.id,
+      action: "deal.created",
+      after: {
+        title: created.title,
+        category: created.category,
+        status: created.status,
+        counterpartyName: created.counterpartyName,
+      },
+    });
+    return created;
   });
 
   await createTimelineEvent({
@@ -267,40 +274,45 @@ export async function updateDeal(
 
   const before = toDealDetail(existing);
 
-  const revisionNumber = await getNextRevisionNumber(dealId, orgId);
-  await insertDealRevision({
-    organizationId: orgId,
-    dealId,
-    revisionNumber,
-    snapshotJson: buildSnapshot(before),
-    changedById: ctx.user.userId,
-    changeNote: parsed.data.changeNote ?? null,
-  });
+  await db.$transaction(async (tx) => {
+    const revisionNumber = await getNextRevisionNumber(dealId, orgId, tx);
+    await insertDealRevision(
+      {
+        organizationId: orgId,
+        dealId,
+        revisionNumber,
+        snapshotJson: buildSnapshot(before),
+        changedById: ctx.user.userId,
+        changeNote: parsed.data.changeNote ?? null,
+      },
+      tx,
+    );
 
-  const updatePayload: Record<string, unknown> = {};
-  if (parsed.data.title !== undefined) updatePayload.title = parsed.data.title;
-  if (parsed.data.category !== undefined) updatePayload.category = parsed.data.category;
-  if (parsed.data.counterpartyName !== undefined) updatePayload.counterpartyName = parsed.data.counterpartyName;
-  if ("counterpartyType" in parsed.data) updatePayload.counterpartyType = parsed.data.counterpartyType;
-  if ("compensationValue" in parsed.data) updatePayload.compensationValue = parsed.data.compensationValue;
-  if ("compensationStructure" in parsed.data) updatePayload.compensationStructure = parsed.data.compensationStructure;
-  if ("startDate" in parsed.data) updatePayload.startDate = parsed.data.startDate;
-  if ("endDate" in parsed.data) updatePayload.endDate = parsed.data.endDate;
-  if ("dueDate" in parsed.data) updatePayload.dueDate = parsed.data.dueDate;
-  if (parsed.data.sourceTag !== undefined) updatePayload.sourceTag = parsed.data.sourceTag;
-  if ("assignedReviewerId" in parsed.data) updatePayload.assignedReviewerId = parsed.data.assignedReviewerId;
+    const updatePayload: Record<string, unknown> = {};
+    if (parsed.data.title !== undefined) updatePayload.title = parsed.data.title;
+    if (parsed.data.category !== undefined) updatePayload.category = parsed.data.category;
+    if (parsed.data.counterpartyName !== undefined) updatePayload.counterpartyName = parsed.data.counterpartyName;
+    if ("counterpartyType" in parsed.data) updatePayload.counterpartyType = parsed.data.counterpartyType;
+    if ("compensationValue" in parsed.data) updatePayload.compensationValue = parsed.data.compensationValue;
+    if ("compensationStructure" in parsed.data) updatePayload.compensationStructure = parsed.data.compensationStructure;
+    if ("startDate" in parsed.data) updatePayload.startDate = parsed.data.startDate;
+    if ("endDate" in parsed.data) updatePayload.endDate = parsed.data.endDate;
+    if ("dueDate" in parsed.data) updatePayload.dueDate = parsed.data.dueDate;
+    if (parsed.data.sourceTag !== undefined) updatePayload.sourceTag = parsed.data.sourceTag;
+    if ("assignedReviewerId" in parsed.data) updatePayload.assignedReviewerId = parsed.data.assignedReviewerId;
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await updateDealRecord(dealId, orgId, updatePayload as any);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await updateDealRecord(dealId, orgId, updatePayload as any, tx);
 
-  await createAuditEvent({
-    orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Deal",
-    entityId: dealId,
-    action: "deal.updated",
-    before: { status: before.status, title: before.title },
-    after: { title: parsed.data.title ?? before.title },
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Deal",
+      entityId: dealId,
+      action: "deal.updated",
+      before: { status: before.status, title: before.title },
+      after: { title: parsed.data.title ?? before.title },
+    });
   });
 
   const updated = await queryDealById(dealId, orgId);
@@ -357,23 +369,28 @@ export async function addDealParty(
   const deal = await queryDealById(input.dealId, input.orgId);
   if (!deal) throw new NotFoundError("Deal", input.dealId);
 
-  const row = await insertDealParty({
-    organizationId: input.orgId,
-    dealId: input.dealId,
-    name: parsed.data.name,
-    role: parsed.data.role,
-    email: parsed.data.email ?? null,
-    phone: parsed.data.phone ?? null,
-    notes: parsed.data.notes ?? null,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Deal",
-    entityId: input.dealId,
-    action: "deal.party.added",
-    after: { partyName: row.name, partyRole: row.role },
+  const row = await db.$transaction(async (tx) => {
+    const created = await insertDealParty(
+      {
+        organizationId: input.orgId,
+        dealId: input.dealId,
+        name: parsed.data.name,
+        role: parsed.data.role,
+        email: parsed.data.email ?? null,
+        phone: parsed.data.phone ?? null,
+        notes: parsed.data.notes ?? null,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Deal",
+      entityId: input.dealId,
+      action: "deal.party.added",
+      after: { partyName: created.name, role: created.role },
+    });
+    return created;
   });
 
   return {
@@ -408,20 +425,25 @@ export async function addDeliverable(
   const deal = await queryDealById(input.dealId, input.orgId);
   if (!deal) throw new NotFoundError("Deal", input.dealId);
 
-  const row = await insertDeliverable({
-    organizationId: input.orgId,
-    dealId: input.dealId,
-    title: parsed.data.title,
-    dueDate: parsed.data.dueDate ?? null,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Deal",
-    entityId: input.dealId,
-    action: "deliverable.added",
-    after: { deliverableTitle: row.title, dueDate: row.dueDate?.toISOString() ?? null },
+  const row = await db.$transaction(async (tx) => {
+    const created = await insertDeliverable(
+      {
+        organizationId: input.orgId,
+        dealId: input.dealId,
+        title: parsed.data.title,
+        dueDate: parsed.data.dueDate ?? null,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Deal",
+      entityId: input.dealId,
+      action: "deliverable.added",
+      after: { deliverableTitle: created.title, dueDate: created.dueDate?.toISOString() ?? null },
+    });
+    return created;
   });
 
   return {
@@ -459,17 +481,19 @@ export async function updateDeliverable(
   if ("dueDate" in parsed.data) deliverableUpdate.dueDate = parsed.data.dueDate;
   if (parsed.data.completionState !== undefined) deliverableUpdate.completionState = parsed.data.completionState;
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const row = await updateDeliverableRecord(deliverableId, orgId, deliverableUpdate as any);
-
-  await createAuditEvent({
-    orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Deal",
-    entityId: existing.dealId,
-    action: "deliverable.updated",
-    before: { completionState: existing.completionState },
-    after: { completionState: row.completionState },
+  const row = await db.$transaction(async (tx) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const updated = await updateDeliverableRecord(deliverableId, orgId, deliverableUpdate as any, tx);
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Deal",
+      entityId: existing.dealId,
+      action: "deliverable.updated",
+      before: { completionState: existing.completionState },
+      after: { completionState: updated.completionState },
+    });
+    return updated;
   });
 
   return {
@@ -557,9 +581,9 @@ export async function transitionDealStatus(
   if (toStatus === "READY") {
     const gate = await canMarkDealReady(orgId, dealId);
     if (!gate.allowed) {
-      await createAuditEvent({
+      await writeStrictAudit({
         orgId,
-        actorUserId: ctx.user.userId,
+        actor: { kind: "human", userId: ctx.user.userId },
         entityType: "Deal",
         entityId: dealId,
         action: "deal.ready.denied",
@@ -576,9 +600,9 @@ export async function transitionDealStatus(
   if (toStatus === "SUBMITTED") {
     const gate = await canSubmitDeal(orgId, dealId);
     if (!gate.allowed) {
-      await createAuditEvent({
+      await writeStrictAudit({
         orgId,
-        actorUserId: ctx.user.userId,
+        actor: { kind: "human", userId: ctx.user.userId },
         entityType: "Deal",
         entityId: dealId,
         action: "deal.submission.denied",
@@ -595,25 +619,51 @@ export async function transitionDealStatus(
   // ── Persist transition ────────────────────────────────────────────────────
 
   const deal = toDealDetail(existing);
-  const revisionNumber = await getNextRevisionNumber(dealId, orgId);
-  await insertDealRevision({
-    organizationId: orgId,
-    dealId,
-    revisionNumber,
-    snapshotJson: buildSnapshot(deal),
-    changedById: ctx.user.userId,
-    changeNote: changeNote ?? `Status changed from ${fromStatus} to ${toStatus}`,
-  });
+  const snapshotJson = buildSnapshot(deal);
+  const changeNoteValue = changeNote ?? `Status changed from ${fromStatus} to ${toStatus}`;
 
-  const updated = await updateDealRecord(dealId, orgId, { status: toStatus });
-
-  await auditStatusChange({
-    orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Deal",
-    entityId: dealId,
-    fromStatus,
-    toStatus,
+  const updated = await db.$transaction(async (tx) => {
+    const latest = await tx.dealRevision.findFirst({
+      where: { dealId, organizationId: orgId },
+      orderBy: { revisionNumber: "desc" },
+      select: { revisionNumber: true },
+    });
+    await tx.dealRevision.create({
+      data: {
+        organizationId: orgId,
+        dealId,
+        revisionNumber: (latest?.revisionNumber ?? 0) + 1,
+        snapshotJson: snapshotJson as never,
+        changedById: ctx.user.userId,
+        changeNote: changeNoteValue,
+      },
+    });
+    const row = await tx.deal.update({
+      where: { organizationId_id: { organizationId: orgId, id: dealId } },
+      data: { status: toStatus },
+      select: {
+        id: true,
+        organizationId: true,
+        athleteId: true,
+        title: true,
+        category: true,
+        status: true,
+        sourceTag: true,
+        counterpartyName: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Deal",
+      entityId: dealId,
+      action: "deal.status.changed",
+      before: { status: fromStatus },
+      after: { status: toStatus },
+    });
+    return row;
   });
 
   // ── Timeline entry for every meaningful status transition ─────────────────
@@ -727,23 +777,28 @@ export async function createRevisionSnapshot(
   if (!row) throw new NotFoundError("Deal", dealId);
 
   const deal = toDealDetail(row);
-  const revisionNumber = await getNextRevisionNumber(dealId, orgId);
-  const revision = await insertDealRevision({
-    organizationId: orgId,
-    dealId,
-    revisionNumber,
-    snapshotJson: buildSnapshot(deal),
-    changedById: changedByUserId,
-    changeNote: changeNote ?? null,
-  });
-
-  await createAuditEvent({
-    orgId,
-    actorUserId: changedByUserId,
-    entityType: "Deal",
-    entityId: dealId,
-    action: "deal.revision.created",
-    after: { revisionNumber },
+  const revision = await db.$transaction(async (tx) => {
+    const revisionNumber = await getNextRevisionNumber(dealId, orgId, tx);
+    const created = await insertDealRevision(
+      {
+        organizationId: orgId,
+        dealId,
+        revisionNumber,
+        snapshotJson: buildSnapshot(deal),
+        changedById: changedByUserId,
+        changeNote: changeNote ?? null,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: changedByUserId },
+      entityType: "Deal",
+      entityId: dealId,
+      action: "deal.revision.created",
+      after: { revisionNumber },
+    });
+    return created;
   });
 
   return {

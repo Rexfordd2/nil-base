@@ -13,3 +13,5 @@
  */
 export { db } from "./client";
 export { withOrgScope, assertOrgScoped } from "./org-scope";
+export { writeClient } from "./writes";
+export type { WriteClient } from "./writes";

@@ -13,7 +13,8 @@
  */
 import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError, ForbiddenError, InvalidTransitionError } from "@/lib/errors";
-import { createAuditEvent } from "@/modules/audit";
+import { appendTransactionalAudit } from "@/modules/audit/transactional";
+import { db } from "@/lib/database";
 import { computeCompleteness } from "@/lib/completeness";
 import { emitWorkflowNotification, NOTIFICATION_TYPES } from "@/modules/notifications";
 import { hasPacketForDeal } from "@/modules/packet-builder";
@@ -143,16 +144,17 @@ export async function assignReviewerToDeal(
   }
 
   const previous = deal.assignedReviewerId;
-  await setDealAssignedReviewer(input.dealId, input.orgId, reviewerUserId);
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "Deal",
-    entityId: input.dealId,
-    action: "review.assigned",
-    before: { assignedReviewerId: previous },
-    after: { assignedReviewerId: reviewerUserId },
+  await db.$transaction(async (tx) => {
+    await setDealAssignedReviewer(input.dealId, input.orgId, reviewerUserId, tx);
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Deal",
+      entityId: input.dealId,
+      action: "review.assigned",
+      before: { assignedReviewerId: previous },
+      after: { assignedReviewerId: reviewerUserId },
+    });
   });
 
   if (reviewerUserId && reviewerUserId !== ctx.user.userId) {
@@ -197,27 +199,32 @@ export async function createRiskIssue(
   const deal = await findDealForReview(parsed.data.dealId, input.orgId);
   if (!deal) throw new NotFoundError("Deal", parsed.data.dealId);
 
-  const row = await insertRiskIssue({
-    organizationId: input.orgId,
-    dealId: parsed.data.dealId,
-    type: parsed.data.type,
-    severity: parsed.data.severity,
-    note: parsed.data.note ?? null,
-    reviewerId: parsed.data.reviewerUserId ?? ctx.user.userId,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "RiskIssue",
-    entityId: row.id,
-    action: "risk-issue.created",
-    after: {
-      dealId: row.dealId,
-      type: row.type,
-      severity: row.severity,
-      status: row.status,
-    },
+  const row = await db.$transaction(async (tx) => {
+    const created = await insertRiskIssue(
+      {
+        organizationId: input.orgId,
+        dealId: parsed.data.dealId,
+        type: parsed.data.type,
+        severity: parsed.data.severity,
+        note: parsed.data.note ?? null,
+        reviewerId: parsed.data.reviewerUserId ?? ctx.user.userId,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "RiskIssue",
+      entityId: created.id,
+      action: "risk-issue.created",
+      after: {
+        dealId: created.dealId,
+        type: created.type,
+        severity: created.severity,
+        status: created.status,
+      },
+    });
+    return created;
   });
 
   // Notify the assigned reviewer about the new issue (if distinct from the actor).
@@ -283,19 +290,21 @@ export async function updateRiskIssue(
   if (parsed.data.resolutionNote !== undefined) updateData.resolutionNote = parsed.data.resolutionNote;
   if (parsed.data.reviewerUserId !== undefined) updateData.reviewerId = parsed.data.reviewerUserId;
 
-  const row = await updateRiskIssueRecord(input.issueId, input.orgId, updateData);
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "RiskIssue",
-    entityId: input.issueId,
-    action: "risk-issue.updated",
-    before: { status: fromStatus, severity: existing.severity },
-    after: {
-      status: toStatus,
-      severity: parsed.data.severity ?? existing.severity,
-    },
+  const row = await db.$transaction(async (tx) => {
+    const updated = await updateRiskIssueRecord(input.issueId, input.orgId, updateData, tx);
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "RiskIssue",
+      entityId: input.issueId,
+      action: "risk-issue.updated",
+      before: { status: fromStatus, severity: existing.severity },
+      after: {
+        status: toStatus,
+        severity: parsed.data.severity ?? existing.severity,
+      },
+    });
+    return updated;
   });
 
   return toIssueRecord(row);
@@ -332,19 +341,26 @@ export async function resolveRiskIssue(
     throw new InvalidTransitionError(fromStatus, "RESOLVED");
   }
 
-  const row = await updateRiskIssueRecord(input.issueId, input.orgId, {
-    status: "RESOLVED",
-    resolutionNote: parsed.data.resolutionNote,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "RiskIssue",
-    entityId: input.issueId,
-    action: "risk-issue.resolved",
-    before: { status: fromStatus },
-    after: { status: "RESOLVED", resolutionNote: parsed.data.resolutionNote },
+  const row = await db.$transaction(async (tx) => {
+    const updated = await updateRiskIssueRecord(
+      input.issueId,
+      input.orgId,
+      {
+        status: "RESOLVED",
+        resolutionNote: parsed.data.resolutionNote,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "RiskIssue",
+      entityId: input.issueId,
+      action: "risk-issue.resolved",
+      before: { status: fromStatus },
+      after: { status: "RESOLVED", resolutionNote: parsed.data.resolutionNote },
+    });
+    return updated;
   });
 
   if (existing.reviewerId && existing.reviewerId !== ctx.user.userId) {
@@ -393,21 +409,26 @@ export async function dismissRiskIssue(
     throw new InvalidTransitionError(fromStatus, "DISMISSED");
   }
 
-  const row = await updateRiskIssueRecord(input.issueId, input.orgId, {
-    status: "DISMISSED",
-    ...(parsed.data.resolutionNote
-      ? { resolutionNote: parsed.data.resolutionNote }
-      : {}),
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: ctx.user.userId,
-    entityType: "RiskIssue",
-    entityId: input.issueId,
-    action: "risk-issue.dismissed",
-    before: { status: fromStatus },
-    after: { status: "DISMISSED" },
+  const row = await db.$transaction(async (tx) => {
+    const updated = await updateRiskIssueRecord(
+      input.issueId,
+      input.orgId,
+      {
+        status: "DISMISSED",
+        ...(parsed.data.resolutionNote ? { resolutionNote: parsed.data.resolutionNote } : {}),
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "RiskIssue",
+      entityId: input.issueId,
+      action: "risk-issue.dismissed",
+      before: { status: fromStatus },
+      after: { status: "DISMISSED" },
+    });
+    return updated;
   });
 
   return toIssueRecord(row);
@@ -684,32 +705,37 @@ export async function insertRiskIssueFromAiSuggestion(input: {
 
   const cleanLabel = input.label.replace(/^\[(CRITICAL|HIGH|MEDIUM|LOW)\]\s*/, "");
 
-  const row = await insertRiskIssue({
-    organizationId: input.orgId,
-    dealId: input.dealId,
-    type: cleanLabel,
-    severity,
-    note: input.content,
-    reviewerId: input.actorUserId,
-    aiGenerated: true,
-    sourceSnippet: input.sourceSnippet,
-    aiSuggestionId: input.suggestionId,
-  });
-
-  await createAuditEvent({
-    orgId: input.orgId,
-    actorUserId: input.actorUserId,
-    entityType: "RiskIssue",
-    entityId: row.id,
-    action: "risk-issue.ai-created",
-    after: {
-      dealId: row.dealId,
-      type: row.type,
-      severity: row.severity,
-      status: row.status,
-      aiGenerated: true,
-      suggestionId: input.suggestionId,
-    },
+  const row = await db.$transaction(async (tx) => {
+    const created = await insertRiskIssue(
+      {
+        organizationId: input.orgId,
+        dealId: input.dealId,
+        type: cleanLabel,
+        severity,
+        note: input.content,
+        reviewerId: input.actorUserId,
+        aiGenerated: true,
+        sourceSnippet: input.sourceSnippet,
+        aiSuggestionId: input.suggestionId,
+      },
+      tx,
+    );
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "human", userId: input.actorUserId },
+      entityType: "RiskIssue",
+      entityId: created.id,
+      action: "risk-issue.ai-created",
+      after: {
+        dealId: created.dealId,
+        type: created.type,
+        severity: created.severity,
+        status: created.status,
+        aiGenerated: true,
+        suggestionId: input.suggestionId,
+      },
+    });
+    return created;
   });
 
   return { id: row.id };

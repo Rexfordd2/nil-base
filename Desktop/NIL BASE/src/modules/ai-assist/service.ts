@@ -19,6 +19,7 @@
  * - No automatic risk escalation without reviewer action.
  * - All AI output is marked PENDING_REVIEW until a human decides.
  */
+import type { Prisma } from "@prisma/client";
 import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { createAuditEvent } from "@/modules/audit";
@@ -34,6 +35,7 @@ import {
   findPacketContextForAi,
   updateDocumentExtractionStatus,
   updatePacketAiSummary,
+  markPacketSummaryAiGenerated,
 } from "./queries";
 import {
   acceptSuggestionSchema,
@@ -636,36 +638,52 @@ export async function getAiSourceSnippets(
  * and updates the document extractionStatus to DONE or FAILED.
  * Called from the worker handler only — not exported from index.ts.
  */
-export async function persistDocumentExtractionResults(data: {
-  orgId: string;
-  documentId: string;
-  dealId: string;
-  result: ExtractionResult;
-  inputContext: DealAiContext;
-}): Promise<AiRunRecord> {
-  const run = await insertAiRun({
-    organizationId: data.orgId,
-    jobType: "DOCUMENT_EXTRACTION",
-    documentId: data.documentId,
-    dealId: data.dealId,
-    inputContextJson: data.inputContext as unknown as Record<string, unknown>,
-  });
+export async function persistDocumentExtractionResults(
+  data: {
+    orgId: string;
+    documentId: string;
+    dealId: string;
+    result: ExtractionResult;
+    inputContext: DealAiContext;
+  },
+  tx?: Prisma.TransactionClient,
+): Promise<AiRunRecord> {
+  const run = await insertAiRun(
+    {
+      organizationId: data.orgId,
+      jobType: "DOCUMENT_EXTRACTION",
+      documentId: data.documentId,
+      dealId: data.dealId,
+      inputContextJson: data.inputContext as unknown as Record<string, unknown>,
+    },
+    tx,
+  );
 
   if (!data.result.success) {
-    const updated = await updateAiRun(run.id, data.orgId, {
-      status: "FAILED",
-      failureReason: data.result.failureReason ?? "Unknown failure",
-      latencyMs: data.result.latencyMs,
-      modelId: data.result.modelId,
-    });
-    await updateDocumentExtractionStatus(data.documentId, data.orgId, "FAILED");
+    const updated = await updateAiRun(
+      run.id,
+      data.orgId,
+      {
+        status: "FAILED",
+        failureReason: data.result.failureReason ?? "Unknown failure",
+        latencyMs: data.result.latencyMs,
+        modelId: data.result.modelId,
+      },
+      tx,
+    );
+    await updateDocumentExtractionStatus(data.documentId, data.orgId, "FAILED", tx);
     return toAiRunRecord(updated);
   }
 
-  await updateAiRun(run.id, data.orgId, {
-    status: "RUNNING",
-    modelId: data.result.modelId,
-  });
+  await updateAiRun(
+    run.id,
+    data.orgId,
+    {
+      status: "RUNNING",
+      modelId: data.result.modelId,
+    },
+    tx,
+  );
 
   const suggestions: Parameters<typeof insertAiSuggestions>[0] = [];
 
@@ -712,14 +730,19 @@ export async function persistDocumentExtractionResults(data: {
   }
 
   if (suggestions.length > 0) {
-    await insertAiSuggestions(suggestions);
+    await insertAiSuggestions(suggestions, tx);
   }
 
-  const finalRun = await updateAiRun(run.id, data.orgId, {
-    status: "COMPLETED",
-    latencyMs: data.result.latencyMs,
-  });
-  await updateDocumentExtractionStatus(data.documentId, data.orgId, "DONE");
+  const finalRun = await updateAiRun(
+    run.id,
+    data.orgId,
+    {
+      status: "COMPLETED",
+      latencyMs: data.result.latencyMs,
+    },
+    tx,
+  );
+  await updateDocumentExtractionStatus(data.documentId, data.orgId, "DONE", tx);
   return toAiRunRecord(finalRun);
 }
 
@@ -727,32 +750,48 @@ export async function persistDocumentExtractionResults(data: {
  * Persists the output of a packet summary run: creates AiRun + AiSuggestion records.
  * Called from the worker handler only.
  */
-export async function persistPacketSummaryResults(data: {
-  orgId: string;
-  dealId: string;
-  packetId: string;
-  result: SummaryDraftResult;
-  inputContext: PacketAiContext;
-}): Promise<AiRunRecord> {
-  const run = await insertAiRun({
-    organizationId: data.orgId,
-    jobType: "PACKET_SUMMARY",
-    dealId: data.dealId,
-    packetId: data.packetId,
-    inputContextJson: data.inputContext as unknown as Record<string, unknown>,
-  });
+export async function persistPacketSummaryResults(
+  data: {
+    orgId: string;
+    dealId: string;
+    packetId: string;
+    result: SummaryDraftResult;
+    inputContext: PacketAiContext;
+  },
+  tx?: Prisma.TransactionClient,
+): Promise<AiRunRecord> {
+  const run = await insertAiRun(
+    {
+      organizationId: data.orgId,
+      jobType: "PACKET_SUMMARY",
+      dealId: data.dealId,
+      packetId: data.packetId,
+      inputContextJson: data.inputContext as unknown as Record<string, unknown>,
+    },
+    tx,
+  );
 
   if (!data.result.success) {
-    const updated = await updateAiRun(run.id, data.orgId, {
-      status: "FAILED",
-      failureReason: data.result.failureReason ?? "Unknown failure",
-      latencyMs: data.result.latencyMs,
-      modelId: data.result.modelId,
-    });
+    const updated = await updateAiRun(
+      run.id,
+      data.orgId,
+      {
+        status: "FAILED",
+        failureReason: data.result.failureReason ?? "Unknown failure",
+        latencyMs: data.result.latencyMs,
+        modelId: data.result.modelId,
+      },
+      tx,
+    );
     return toAiRunRecord(updated);
   }
 
-  await updateAiRun(run.id, data.orgId, { status: "RUNNING", modelId: data.result.modelId });
+  await updateAiRun(
+    run.id,
+    data.orgId,
+    { status: "RUNNING", modelId: data.result.modelId },
+    tx,
+  );
 
   const suggestions: Parameters<typeof insertAiSuggestions>[0] = [];
 
@@ -784,12 +823,18 @@ export async function persistPacketSummaryResults(data: {
   }
 
   if (suggestions.length > 0) {
-    await insertAiSuggestions(suggestions);
+    await insertAiSuggestions(suggestions, tx);
   }
 
-  const finalRun = await updateAiRun(run.id, data.orgId, {
-    status: "COMPLETED",
-    latencyMs: data.result.latencyMs,
-  });
+  const finalRun = await updateAiRun(
+    run.id,
+    data.orgId,
+    {
+      status: "COMPLETED",
+      latencyMs: data.result.latencyMs,
+    },
+    tx,
+  );
+  await markPacketSummaryAiGenerated(data.packetId, data.orgId, tx);
   return toAiRunRecord(finalRun);
 }

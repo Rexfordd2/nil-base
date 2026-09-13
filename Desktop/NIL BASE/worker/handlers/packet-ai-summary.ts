@@ -1,14 +1,20 @@
 /**
  * Worker handler for "packet.ai-summary" jobs.
  *
- * Flow:
- * 1. Build packet AI context from DB.
- * 2. Call draftPacketSummary + suggestIncompleteSubmissionQuestions.
- * 3. Persist results (AiRun + AiSuggestion records).
- *
- * Failures are non-blocking — the deterministic packet content is unaffected.
+ * Delivery is at-least-once. An atomic WorkerJobClaim plus persisting the
+ * summary, setting summaryAiGenerated, completing the claim, and writing the
+ * completed audit in one transaction prevents duplicate summaries. LLM calls
+ * may still run more than once after a crash and are not idempotent.
  */
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { db } from "@/lib/database";
+import {
+  claimWorkerJob,
+  completeWorkerJob,
+  failWorkerJob,
+  WORKER_CLAIM_JOBS,
+} from "@/lib/jobs/worker-claim";
 import {
   buildAiContextForDeal,
   buildAiContextForPacket,
@@ -16,7 +22,7 @@ import {
   suggestIncompleteSubmissionQuestions,
   persistPacketSummaryResults,
 } from "@/modules/ai-assist/service";
-import { createAuditEvent } from "@/modules/audit";
+import { appendTransactionalAudit, SYSTEM_ACTORS, writeStrictAudit } from "@/modules/audit/transactional";
 
 const packetAiSummaryPayloadSchema = z.object({
   packetId: z.string().uuid(),
@@ -25,6 +31,49 @@ const packetAiSummaryPayloadSchema = z.object({
 });
 
 type PacketAiSummaryPayload = z.infer<typeof packetAiSummaryPayloadSchema>;
+
+async function writeSummaryAudit(
+  orgId: string,
+  packetId: string,
+  action: string,
+  metadata: Prisma.InputJsonObject,
+): Promise<void> {
+  await writeStrictAudit({
+    orgId,
+    actor: { kind: "system", name: SYSTEM_ACTORS.PACKET_AI_SUMMARY_WORKER },
+    entityType: "Packet",
+    entityId: packetId,
+    action,
+    metadata,
+  });
+}
+
+async function acknowledgeCompletedSummary(input: {
+  orgId: string;
+  packetId: string;
+  dealId: string;
+  claimId: string;
+}): Promise<void> {
+  await db.$transaction(async (tx) => {
+    await completeWorkerJob(tx, input.claimId);
+    const existing = await tx.auditEvent.count({
+      where: {
+        organizationId: input.orgId,
+        entityId: input.packetId,
+        action: "ai.summary.completed",
+      },
+    });
+    if (existing > 0) return;
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "system", name: SYSTEM_ACTORS.PACKET_AI_SUMMARY_WORKER },
+      entityType: "Packet",
+      entityId: input.packetId,
+      action: "ai.summary.completed",
+      metadata: { dealId: input.dealId, recovered: true },
+    });
+  });
+}
 
 export async function handlePacketAiSummary(
   job: { data: unknown },
@@ -39,14 +88,46 @@ export async function handlePacketAiSummary(
   }
   const { packetId, dealId, orgId } = parsed.data satisfies PacketAiSummaryPayload;
 
-  await createAuditEvent({
-    orgId,
-    actorUserId: "system",
-    entityType: "Packet",
-    entityId: packetId,
-    action: "ai.summary.started",
-    metadata: { dealId, jobType: "PACKET_SUMMARY" },
+  const packet = await db.packet.findFirst({
+    where: { id: packetId, organizationId: orgId },
+    select: { id: true, summaryAiGenerated: true },
   });
+
+  if (!packet) {
+    await writeSummaryAudit(orgId, packetId, "ai.summary.failed", {
+      reason: "Packet context not found",
+      dealId,
+    });
+    return;
+  }
+
+  const claim = await claimWorkerJob({
+    organizationId: orgId,
+    jobName: WORKER_CLAIM_JOBS.PACKET_AI_SUMMARY,
+    entityId: packetId,
+  });
+  if (claim.outcome === "busy" || claim.outcome === "already_done") {
+    return;
+  }
+
+  if (packet.summaryAiGenerated) {
+    await acknowledgeCompletedSummary({
+      orgId,
+      packetId,
+      dealId,
+      claimId: claim.claimId,
+    });
+    return;
+  }
+
+  await writeSummaryAudit(orgId, packetId, "ai.summary.started", {
+    dealId,
+    jobType: "PACKET_SUMMARY",
+  });
+
+  const failClaim = async (reason: string) => {
+    await failWorkerJob(claim.claimId, reason);
+  };
 
   const [packetContext, dealContext] = await Promise.all([
     buildAiContextForPacket(orgId, packetId),
@@ -54,18 +135,14 @@ export async function handlePacketAiSummary(
   ]);
 
   if (!packetContext) {
-    await createAuditEvent({
-      orgId,
-      actorUserId: "system",
-      entityType: "Packet",
-      entityId: packetId,
-      action: "ai.summary.failed",
-      metadata: { reason: "Packet context not found", dealId },
+    await failClaim("Packet context not found");
+    await writeSummaryAudit(orgId, packetId, "ai.summary.failed", {
+      reason: "Packet context not found",
+      dealId,
     });
     return;
   }
 
-  // Run summary + follow-up questions in parallel
   const [summaryResult, questionsResult] = await Promise.all([
     draftPacketSummary({ dealId, packetId, orgId, context: packetContext }),
     dealContext
@@ -81,7 +158,6 @@ export async function handlePacketAiSummary(
         }),
   ]);
 
-  // Merge: summary narrative from draftPacketSummary, questions from suggestIncompleteSubmissionQuestions
   const bothFailed = !summaryResult.success && !questionsResult.success;
   const mergedResult = {
     success: summaryResult.success || questionsResult.success,
@@ -95,25 +171,41 @@ export async function handlePacketAiSummary(
     latencyMs: Math.max(summaryResult.latencyMs, questionsResult.latencyMs),
   };
 
-  await persistPacketSummaryResults({
-    orgId,
-    dealId,
-    packetId,
-    result: mergedResult,
-    inputContext: packetContext,
-  });
-
-  await createAuditEvent({
-    orgId,
-    actorUserId: "system",
-    entityType: "Packet",
-    entityId: packetId,
-    action: mergedResult.success ? "ai.summary.completed" : "ai.summary.failed",
-    metadata: {
-      dealId,
-      hasSummary: !!mergedResult.narrativeSummary,
-      questionCount: mergedResult.followUpQuestions.length,
-      failureReason: mergedResult.failureReason,
-    },
-  });
+  try {
+    await db.$transaction(async (tx) => {
+      await persistPacketSummaryResults(
+        {
+          orgId,
+          dealId,
+          packetId,
+          result: mergedResult,
+          inputContext: packetContext,
+        },
+        tx,
+      );
+      await completeWorkerJob(tx, claim.claimId);
+      const completedAction = mergedResult.success ? "ai.summary.completed" : "ai.summary.failed";
+      const existing = await tx.auditEvent.count({
+        where: { organizationId: orgId, entityId: packetId, action: completedAction },
+      });
+      if (existing === 0) {
+        await appendTransactionalAudit(tx, {
+          orgId,
+          actor: { kind: "system", name: SYSTEM_ACTORS.PACKET_AI_SUMMARY_WORKER },
+          entityType: "Packet",
+          entityId: packetId,
+          action: completedAction,
+          metadata: {
+            dealId,
+            hasSummary: !!mergedResult.narrativeSummary,
+            questionCount: mergedResult.followUpQuestions.length,
+            failureReason: mergedResult.failureReason,
+          },
+        });
+      }
+    });
+  } catch (err) {
+    await failClaim(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
 }

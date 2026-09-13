@@ -7,11 +7,11 @@
  * the deal intake MVP.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ForbiddenError, NotFoundError, InvalidTransitionError } from "@/lib/errors";
 
 // ── DB mock ──────────────────────────────────────────────────────────────────
-vi.mock("@/lib/database", () => ({
-  db: {
+vi.mock("@/lib/database", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db: any = {
     deal: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
@@ -35,9 +35,14 @@ vi.mock("@/lib/database", () => ({
       create: vi.fn(),
       update: vi.fn(),
     },
-  },
-  withOrgScope: (orgId: string) => ({ organizationId: orgId }),
-}));
+    auditEvent: { create: vi.fn() },
+    $transaction: async (fn: (tx: typeof db) => unknown) => fn(db),
+  };
+  return {
+    db,
+    withOrgScope: (orgId: string) => ({ organizationId: orgId }),
+  };
+});
 
 // ── Auth mock ─────────────────────────────────────────────────────────────────
 vi.mock("@/lib/auth", () => ({
@@ -77,7 +82,6 @@ vi.mock("@/lib/observability", () => ({
 
 import { db } from "@/lib/database";
 import * as auth from "@/lib/auth";
-import * as auditModule from "@/modules/audit";
 import * as workflowModule from "@/modules/workflow";
 import {
   createDeal,
@@ -97,8 +101,6 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockDb = db as any;
 const mockRequireOrgAccess = vi.mocked(auth.requireOrgAccess);
-const mockCreateAudit = vi.mocked(auditModule.createAuditEvent);
-const mockAuditStatusChange = vi.mocked(auditModule.auditStatusChange);
 const mockIsValidTransition = vi.mocked(workflowModule.isValidTransition);
 
 const ORG_A = "aaa00000-0000-0000-0000-000000000001";
@@ -234,10 +236,13 @@ describe("Full deal intake flow", () => {
 
     const reviewed = await transitionDealStatus(ORG_A, DEAL_ID, "REVIEW");
     expect(reviewed.status).toBe("REVIEW");
-    expect(mockAuditStatusChange).toHaveBeenCalledWith(
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        fromStatus: "DRAFT",
-        toStatus: "REVIEW",
+        data: expect.objectContaining({
+          action: "deal.status.changed",
+          before: { status: "DRAFT" },
+          after: { status: "REVIEW" },
+        }),
       }),
     );
   });
@@ -394,8 +399,10 @@ describe("Document linkage", () => {
 
     const doc = await attachDocumentToDeal(ORG_A, DOC_ID, DEAL_ID);
     expect(doc.dealId).toBe(DEAL_ID);
-    expect(mockCreateAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "document.linked" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "document.linked" }),
+      }),
     );
   });
 

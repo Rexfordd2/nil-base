@@ -18,8 +18,9 @@ import {
 
 // ── DB mock ───────────────────────────────────────────────────────────────────
 
-vi.mock("@/lib/database", () => ({
-  db: {
+vi.mock("@/lib/database", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db: any = {
     riskIssue: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
@@ -37,9 +38,14 @@ vi.mock("@/lib/database", () => ({
     packet: {
       count: vi.fn(),
     },
-  },
-  withOrgScope: (orgId: string) => ({ organizationId: orgId }),
-}));
+    auditEvent: { create: vi.fn() },
+    $transaction: async (fn: (tx: unknown) => unknown) => fn(db),
+  };
+  return {
+    db,
+    withOrgScope: (orgId: string) => ({ organizationId: orgId }),
+  };
+});
 
 // ── Auth mock ─────────────────────────────────────────────────────────────────
 
@@ -57,7 +63,6 @@ vi.mock("@/modules/audit", () => ({
 
 import { db } from "@/lib/database";
 import { requireOrgAccess } from "@/lib/auth";
-import { createAuditEvent } from "@/modules/audit";
 import {
   assignReviewerToDeal,
   createRiskIssue,
@@ -114,7 +119,7 @@ const stubResolvedIssue = { ...stubOpenIssue, status: "RESOLVED", resolutionNote
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(requireOrgAccess).mockResolvedValue(mockCtx as never);
-  vi.mocked(createAuditEvent).mockResolvedValue(undefined as never);
+  vi.mocked(db.auditEvent.create).mockResolvedValue({} as never);
 });
 
 // ─── assignReviewerToDeal ─────────────────────────────────────────────────────
@@ -166,8 +171,10 @@ describe("assignReviewerToDeal", () => {
         data: expect.objectContaining({ assignedReviewerId: REVIEWER_ID }),
       }),
     );
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "review.assigned" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "review.assigned" }),
+      }),
     );
   });
 
@@ -229,8 +236,10 @@ describe("createRiskIssue", () => {
 
     expect(result.orgId).toBe(ORG_ID);
     expect(result.status).toBe("OPEN");
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "risk-issue.created" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "risk-issue.created" }),
+      }),
     );
   });
 
@@ -297,8 +306,10 @@ describe("resolveRiskIssue", () => {
     });
 
     expect(result.status).toBe("RESOLVED");
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "risk-issue.resolved" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "risk-issue.resolved" }),
+      }),
     );
   });
 });
@@ -316,8 +327,10 @@ describe("dismissRiskIssue", () => {
     const result = await dismissRiskIssue({ orgId: ORG_ID, issueId: ISSUE_ID });
 
     expect(result.status).toBe("DISMISSED");
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "risk-issue.dismissed" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "risk-issue.dismissed" }),
+      }),
     );
   });
 
@@ -360,8 +373,10 @@ describe("updateRiskIssue", () => {
     });
 
     expect(result.status).toBe("NEEDS_REVIEW");
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "risk-issue.updated" }),
+    expect(db.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "risk-issue.updated" }),
+      }),
     );
   });
 });

@@ -2,7 +2,9 @@
  * PRIVATE — do not import from outside this module.
  * Every query MUST include organizationId in the WHERE clause.
  */
+import type { Prisma } from "@prisma/client";
 import { db, withOrgScope } from "@/lib/database";
+import { writeClient } from "@/lib/database/writes";
 
 // ─── Document reads ───────────────────────────────────────────────────────────
 
@@ -136,8 +138,9 @@ export async function linkDocumentToDeal(
   documentId: string,
   dealId: string,
   organizationId: string,
+  tx?: Prisma.TransactionClient,
 ) {
-  return db.document.update({
+  return writeClient(tx).document.update({
     where: { id: documentId },
     data: {
       ...withOrgScope(organizationId),

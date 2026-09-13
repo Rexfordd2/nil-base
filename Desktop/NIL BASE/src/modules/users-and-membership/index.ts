@@ -13,4 +13,7 @@ export {
   updateActiveOrganization,
   syncMembershipFromClerkWebhook,
   removeMembershipFromClerkWebhook,
+  deprovisionUserFromClerkWebhook,
+  listMembershipsWithClerkUserForOrg,
+  resolveOrgByClerkOrgId,
 } from "./service";

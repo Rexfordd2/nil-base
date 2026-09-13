@@ -131,6 +131,18 @@ export async function findMembershipsByOrgId(organizationId: string) {
   });
 }
 
+export async function findMembershipsWithClerkUserForOrg(organizationId: string) {
+  return db.organizationMembership.findMany({
+    where: { organizationId },
+    select: {
+      id: true,
+      userId: true,
+      role: true,
+      user: { select: { clerkUserId: true } },
+    },
+  });
+}
+
 export async function upsertMembership(data: {
   organizationId: string;
   userId: string;
@@ -159,6 +171,12 @@ export async function deleteMembership(
 ) {
   return db.organizationMembership.deleteMany({
     where: { organizationId, userId },
+  });
+}
+
+export async function deleteMembershipsByUserId(userId: string) {
+  return db.organizationMembership.deleteMany({
+    where: { userId },
   });
 }
 

@@ -7,7 +7,9 @@
  * review service needs for gating and context. The review module uses its own queries
  * against the deals table to avoid a circular module dependency with @/modules/deals.
  */
+import type { Prisma } from "@prisma/client";
 import { db, withOrgScope } from "@/lib/database";
+import { writeClient } from "@/lib/database/writes";
 import type { RiskSeverity, RiskIssueStatus } from "@prisma/client";
 
 // ─── RiskIssue reads ──────────────────────────────────────────────────────────
@@ -72,8 +74,8 @@ export async function insertRiskIssue(data: {
   aiGenerated?: boolean;
   sourceSnippet?: string | null;
   aiSuggestionId?: string | null;
-}) {
-  return db.riskIssue.create({
+}, tx?: Prisma.TransactionClient) {
+  return writeClient(tx).riskIssue.create({
     data: {
       organizationId: data.organizationId,
       dealId: data.dealId,
@@ -116,6 +118,7 @@ export async function updateRiskIssueRecord(
     resolutionNote?: string | null;
     reviewerId?: string | null;
   },
+  tx?: Prisma.TransactionClient,
 ) {
   const update: Record<string, unknown> = {};
   if (data.type !== undefined) update.type = data.type;
@@ -125,7 +128,7 @@ export async function updateRiskIssueRecord(
   if (data.resolutionNote !== undefined) update.resolutionNote = data.resolutionNote;
   if (data.reviewerId !== undefined) update.reviewerId = data.reviewerId;
 
-  return db.riskIssue.update({
+  return writeClient(tx).riskIssue.update({
     where: { id },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     data: update as any,
@@ -229,8 +232,9 @@ export async function setDealAssignedReviewer(
   dealId: string,
   organizationId: string,
   reviewerUserId: string | null,
+  tx?: Prisma.TransactionClient,
 ) {
-  return db.deal.update({
+  return writeClient(tx).deal.update({
     where: { id: dealId },
     data: { assignedReviewerId: reviewerUserId },
     select: { id: true, assignedReviewerId: true },

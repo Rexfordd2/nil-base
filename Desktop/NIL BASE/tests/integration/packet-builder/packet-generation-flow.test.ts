@@ -13,8 +13,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ValidationError } from "@/lib/errors";
 
 // ── DB mock ───────────────────────────────────────────────────────────────────
-vi.mock("@/lib/database", () => ({
-  db: {
+vi.mock("@/lib/database", () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db: any = {
     packet: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
@@ -33,15 +34,30 @@ vi.mock("@/lib/database", () => ({
     },
     organizationMembership: { findUnique: vi.fn() },
     dealRevision: { findFirst: vi.fn() },
-  },
-  withOrgScope: (orgId: string) => ({ organizationId: orgId }),
-}));
+    auditEvent: { create: vi.fn() },
+    outboxEvent: {
+      findUnique: vi.fn(),
+      findMany: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+    },
+    $transaction: async (fn: (tx: typeof db) => unknown) => fn(db),
+  };
+  return {
+    db,
+    withOrgScope: (orgId: string) => ({ organizationId: orgId }),
+  };
+});
 
 vi.mock("@/lib/auth", () => ({ requireOrgAccess: vi.fn() }));
 vi.mock("@/modules/audit", () => ({
   createAuditEvent: vi.fn(),
   auditStatusChange: vi.fn(),
 }));
+vi.mock("@/lib/jobs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/jobs")>();
+  return { ...actual, scheduleOutboxDispatch: vi.fn() };
+});
 vi.mock("@/lib/observability", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -49,7 +65,6 @@ vi.mock("@/lib/observability", () => ({
 // ── Imports after mocks ───────────────────────────────────────────────────────
 import { db } from "@/lib/database";
 import { requireOrgAccess } from "@/lib/auth";
-import { createAuditEvent } from "@/modules/audit";
 import {
   generatePacket,
   getLatestPacketForDeal,
@@ -123,7 +138,7 @@ const athleteRow = {
   schoolHistories: [{ institution: "State U" }],
 };
 
-function makePacketRow(version: number, id = `pkt-v${version}`) {
+function makePacketRow(version: number, id = version === 1 ? "fff00000-0000-0000-0000-000000000006" : "fff00000-0000-0000-0000-000000000007") {
   return {
     id,
     organizationId: ORG_A,
@@ -164,7 +179,6 @@ const mockDb = db as any;
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(createAuditEvent).mockResolvedValue(undefined as never);
 });
 
 // ─── Happy path: generate version 1 ──────────────────────────────────────────
@@ -185,8 +199,10 @@ describe("Packet generation flow", () => {
     expect(packet.version).toBe(1);
     expect(packet.dealRevisionNumber).toBe(1);
     expect(packet.includedDocumentIds).toContain("doc1");
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "packet.generated", entityType: "Packet" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "packet.generated", entityType: "Packet" }),
+      }),
     );
   });
 
@@ -203,13 +219,18 @@ describe("Packet generation flow", () => {
     const packet = await generatePacket({ orgId: ORG_A, dealId: DEAL_ID });
 
     expect(packet.version).toBe(2);
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "packet.regenerated" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "packet.regenerated" }),
+      }),
     );
 
     // Now list — both v1 and v2 are returned (preserved)
     vi.mocked(requireOrgAccess).mockResolvedValueOnce(advisorCtx as never);
-    mockDb.packet.findMany.mockResolvedValueOnce([makePacketRow(2), makePacketRow(1, "pkt-v1")]);
+    mockDb.packet.findMany.mockResolvedValueOnce([
+      makePacketRow(2),
+      makePacketRow(1, "fff00000-0000-0000-0000-000000000006"),
+    ]);
 
     const packets = await listPacketsForDeal({ orgId: ORG_A, dealId: DEAL_ID });
     expect(packets).toHaveLength(2);
@@ -239,8 +260,10 @@ describe("Packet generation flow", () => {
       generatePacket({ orgId: ORG_A, dealId: DEAL_ID }),
     ).rejects.toThrow(ValidationError);
 
-    expect(createAuditEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "packet.generation.denied" }),
+    expect(mockDb.auditEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: "packet.generation.denied" }),
+      }),
     );
   });
 });

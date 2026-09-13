@@ -19,6 +19,12 @@ export {
   auditFileUpload,
   listAuditEvents,
 } from "./service";
+export {
+  appendTransactionalAudit,
+  writeStrictAudit,
+  SYSTEM_ACTORS,
+} from "./transactional";
+export type { AuditActor, SystemActorName, TransactionalAuditInput } from "./transactional";
 export type {
   CreateAuditEventInput,
   AuditEventRecord,

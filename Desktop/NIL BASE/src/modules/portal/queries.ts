@@ -3,7 +3,9 @@
  * Athlete portal queries are scoped to the athlete's own records ONLY.
  * Every query MUST include organizationId in the WHERE clause.
  */
+import type { Prisma } from "@prisma/client";
 import { db, withOrgScope } from "@/lib/database";
+import { writeClient } from "@/lib/database/writes";
 
 const SELECT_TASK = {
   id: true,
@@ -81,8 +83,8 @@ export async function insertPortalTask(data: {
   requiresApproval?: boolean;
   dueDate?: Date | null;
   createdByUserId: string;
-}) {
-  return db.portalTask.create({
+}, tx?: Prisma.TransactionClient) {
+  return writeClient(tx).portalTask.create({
     data: {
       organizationId: data.organizationId,
       athleteId: data.athleteId,
@@ -102,8 +104,12 @@ export async function insertPortalTask(data: {
   });
 }
 
-export async function updatePortalTaskComplete(id: string, organizationId: string) {
-  return db.portalTask.update({
+export async function updatePortalTaskComplete(
+  id: string,
+  organizationId: string,
+  tx?: Prisma.TransactionClient,
+) {
+  return writeClient(tx).portalTask.update({
     where: { id, organizationId },
     data: { status: "COMPLETE", completedAt: new Date() },
     select: SELECT_TASK,
@@ -114,8 +120,9 @@ export async function updatePortalTaskRejected(
   id: string,
   organizationId: string,
   rejectionReason: string,
+  tx?: Prisma.TransactionClient,
 ) {
-  return db.portalTask.update({
+  return writeClient(tx).portalTask.update({
     where: { id, organizationId },
     data: { status: "REJECTED", rejectedAt: new Date(), rejectionReason },
     select: SELECT_TASK,

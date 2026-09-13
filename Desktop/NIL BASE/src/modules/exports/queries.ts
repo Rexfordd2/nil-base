@@ -2,7 +2,9 @@
  * PRIVATE — do not import from outside this module.
  * Every query MUST include organizationId in the WHERE clause.
  */
+import type { Prisma } from "@prisma/client";
 import { db, withOrgScope } from "@/lib/database";
+import { writeClient } from "@/lib/database/writes";
 
 const SELECT_ARTIFACT = {
   id: true,
@@ -57,8 +59,8 @@ export async function insertExportArtifact(data: {
   filename?: string | null;
   metadataJson?: Record<string, unknown> | null;
   requestedByUserId: string;
-}) {
-  return db.exportArtifact.create({
+}, tx?: Prisma.TransactionClient) {
+  return writeClient(tx).exportArtifact.create({
     data: {
       organizationId: data.organizationId,
       type: data.type,
@@ -79,8 +81,9 @@ export async function updateExportArtifactReady(
   id: string,
   organizationId: string,
   data: { storageKey: string; mimeType: string; filename: string },
+  tx?: Prisma.TransactionClient,
 ) {
-  return db.exportArtifact.update({
+  return writeClient(tx).exportArtifact.update({
     where: { id, organizationId },
     data: {
       status: "READY",
@@ -97,8 +100,9 @@ export async function updateExportArtifactFailed(
   id: string,
   organizationId: string,
   failureReason: string,
+  tx?: Prisma.TransactionClient,
 ) {
-  return db.exportArtifact.update({
+  return writeClient(tx).exportArtifact.update({
     where: { id, organizationId },
     data: {
       status: "FAILED",

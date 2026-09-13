@@ -19,6 +19,9 @@
  */
 import PgBoss from "pg-boss";
 import { JOB_NAMES } from "@/lib/jobs/job-names";
+import { dispatchDueOutboxEvents } from "@/lib/jobs/outbox";
+import { WORKER_RECOVERY_INTERVAL_MS } from "@/lib/jobs/recovery-schedule";
+import { recoverClerkWebhookReceipts } from "@/modules/clerk-webhooks";
 import { handleDocumentExtract } from "./handlers/document-extract";
 import { handlePacketAiSummary } from "./handlers/packet-ai-summary";
 import { assertWorkerReady } from "@/lib/env-check";
@@ -68,6 +71,24 @@ async function start() {
   );
 
   console.log("[worker] handlers registered — waiting for jobs");
+
+  const recover = async () => {
+    try {
+      const outbox = await dispatchDueOutboxEvents();
+      const clerk = await recoverClerkWebhookReceipts();
+      if (outbox.claimed > 0 || clerk.recovered > 0 || clerk.retried > 0) {
+        console.log("[worker] recovery tick", { outbox, clerk });
+      }
+    } catch (err) {
+      console.error("[worker] recovery tick failed", err);
+    }
+  };
+
+  await recover();
+  const recoveryTimer = setInterval(() => {
+    void recover();
+  }, WORKER_RECOVERY_INTERVAL_MS);
+  recoveryTimer.unref?.();
 }
 
 // Graceful shutdown

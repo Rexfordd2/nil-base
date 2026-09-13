@@ -1,18 +1,21 @@
 /**
  * Worker handler for "document.extract" jobs.
  *
- * Flow:
- * 1. Load document metadata from DB (org-scoped).
- * 2. Download document text from S3.
- * 3. Build deal AI context from DB.
- * 4. Call extractDocumentTerms + extractDocumentClauses from the ai-assist service.
- * 5. Persist results (AiRun + AiSuggestion records) and update extractionStatus.
- *
- * Failures are non-blocking: extractionStatus is set to FAILED and an audit
- * event is emitted, but the deal workflow continues without AI output.
+ * Delivery is at-least-once. An atomic WorkerJobClaim (unique org/job/entity)
+ * plus persisting extraction results, claim completion, and the completed
+ * audit in one transaction prevents conflicting results and duplicate
+ * completion records. S3 downloads and LLM calls may still run more than
+ * once after a crash and are not idempotent.
  */
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/database";
+import {
+  claimWorkerJob,
+  completeWorkerJob,
+  failWorkerJob,
+  WORKER_CLAIM_JOBS,
+} from "@/lib/jobs/worker-claim";
 import { generateDownloadUrl } from "@/lib/storage";
 import {
   buildAiContextForDeal,
@@ -21,7 +24,7 @@ import {
   persistDocumentExtractionResults,
 } from "@/modules/ai-assist/service";
 import { updateDocumentExtractionStatus } from "@/modules/ai-assist/queries";
-import { createAuditEvent } from "@/modules/audit";
+import { appendTransactionalAudit, SYSTEM_ACTORS, writeStrictAudit } from "@/modules/audit/transactional";
 
 /** Maximum number of bytes to load into memory from a document download.
  * Prevents worker OOM from unexpectedly large files. */
@@ -35,10 +38,52 @@ const documentExtractPayloadSchema = z.object({
 
 type DocumentExtractPayload = z.infer<typeof documentExtractPayloadSchema>;
 
+async function writeExtractAudit(
+  orgId: string,
+  documentId: string,
+  action: string,
+  metadata: Prisma.InputJsonObject,
+): Promise<void> {
+  await writeStrictAudit({
+    orgId,
+    actor: { kind: "system", name: SYSTEM_ACTORS.DOCUMENT_EXTRACT_WORKER },
+    entityType: "Document",
+    entityId: documentId,
+    action,
+    metadata,
+  });
+}
+
+async function acknowledgeCompletedExtraction(input: {
+  orgId: string;
+  documentId: string;
+  dealId: string;
+  claimId: string;
+}): Promise<void> {
+  await db.$transaction(async (tx) => {
+    await completeWorkerJob(tx, input.claimId);
+    const existing = await tx.auditEvent.count({
+      where: {
+        organizationId: input.orgId,
+        entityId: input.documentId,
+        action: "ai.extraction.completed",
+      },
+    });
+    if (existing > 0) return;
+    await appendTransactionalAudit(tx, {
+      orgId: input.orgId,
+      actor: { kind: "system", name: SYSTEM_ACTORS.DOCUMENT_EXTRACT_WORKER },
+      entityType: "Document",
+      entityId: input.documentId,
+      action: "ai.extraction.completed",
+      metadata: { dealId: input.dealId, recovered: true },
+    });
+  });
+}
+
 export async function handleDocumentExtract(
   job: { data: unknown },
 ): Promise<void> {
-  // Validate and parse payload with Zod — malformed jobs are dropped cleanly.
   const parsed = documentExtractPayloadSchema.safeParse(job.data);
   if (!parsed.success) {
     console.error(
@@ -49,54 +94,65 @@ export async function handleDocumentExtract(
   }
   const { documentId, dealId, orgId } = parsed.data satisfies DocumentExtractPayload;
 
-  await createAuditEvent({
-    orgId,
-    actorUserId: "system",
-    entityType: "Document",
-    entityId: documentId,
-    action: "ai.extraction.started",
-    metadata: { dealId, jobType: "DOCUMENT_EXTRACTION" },
-  });
-
-  // Load document metadata
   const doc = await db.document.findFirst({
     where: { id: documentId, organizationId: orgId },
-    select: { id: true, storageKey: true, mimeType: true, filename: true, dealId: true },
+    select: {
+      id: true,
+      storageKey: true,
+      mimeType: true,
+      filename: true,
+      dealId: true,
+      extractionStatus: true,
+    },
   });
 
   if (!doc) {
-    await createAuditEvent({
-      orgId,
-      actorUserId: "system",
-      entityType: "Document",
-      entityId: documentId,
-      action: "ai.extraction.failed",
-      metadata: { reason: "Document not found", dealId },
+    await writeExtractAudit(orgId, documentId, "ai.extraction.failed", {
+      reason: "Document not found",
+      dealId,
     });
     return;
   }
 
-  // Guard: the document's persisted dealId must match the job payload's dealId.
-  // A mismatch means the job payload is stale (document was re-linked after
-  // the job was enqueued) or was forged. In either case, abort rather than
-  // build AI context for the wrong deal.
+  const claim = await claimWorkerJob({
+    organizationId: orgId,
+    jobName: WORKER_CLAIM_JOBS.DOCUMENT_EXTRACT,
+    entityId: documentId,
+  });
+  if (claim.outcome === "busy" || claim.outcome === "already_done") {
+    return;
+  }
+
+  if (doc.extractionStatus === "DONE") {
+    await acknowledgeCompletedExtraction({
+      orgId,
+      documentId,
+      dealId,
+      claimId: claim.claimId,
+    });
+    return;
+  }
+
+  await writeExtractAudit(orgId, documentId, "ai.extraction.started", {
+    dealId,
+    jobType: "DOCUMENT_EXTRACTION",
+  });
+
+  const failClaim = async (reason: string) => {
+    await failWorkerJob(claim.claimId, reason);
+  };
+
   if (doc.dealId !== dealId) {
-    await createAuditEvent({
-      orgId,
-      actorUserId: "system",
-      entityType: "Document",
-      entityId: documentId,
-      action: "ai.extraction.failed",
-      metadata: {
-        reason: "Document dealId mismatch — payload may be stale",
-        payloadDealId: dealId,
-        documentDealId: doc.dealId ?? null,
-      },
+    const reason = "Document dealId mismatch — payload may be stale";
+    await failClaim(reason);
+    await writeExtractAudit(orgId, documentId, "ai.extraction.failed", {
+      reason,
+      payloadDealId: dealId,
+      documentDealId: doc.dealId ?? null,
     });
     return;
   }
 
-  // Download document text
   let documentText = "";
   try {
     const signedUrl = await generateDownloadUrl(doc.storageKey);
@@ -104,10 +160,8 @@ export async function handleDocumentExtract(
     if (!response.ok) {
       throw new Error(`HTTP ${response.status} downloading document`);
     }
-    // Only attempt text extraction for text-based MIME types.
     const mime = doc.mimeType.toLowerCase();
     if (mime.startsWith("text/") || mime === "application/json") {
-      // Enforce download size cap to prevent OOM on oversized files.
       const contentLength = response.headers.get("content-length");
       const clBytes = contentLength ? parseInt(contentLength, 10) : null;
       if (clBytes !== null && clBytes > MAX_DOCUMENT_BYTES) {
@@ -115,7 +169,6 @@ export async function handleDocumentExtract(
           `Document size ${clBytes} bytes exceeds worker limit of ${MAX_DOCUMENT_BYTES} bytes`,
         );
       }
-      // Stream-check: read up to the limit; discard excess rather than OOM.
       const buffer = await response.arrayBuffer();
       if (buffer.byteLength > MAX_DOCUMENT_BYTES) {
         throw new Error(
@@ -124,66 +177,51 @@ export async function handleDocumentExtract(
       }
       documentText = new TextDecoder().decode(buffer);
     } else {
-      // PDF and binary formats: skip silently (future enhancement).
       await updateDocumentExtractionStatus(documentId, orgId, "FAILED");
-      await createAuditEvent({
-        orgId,
-        actorUserId: "system",
-        entityType: "Document",
-        entityId: documentId,
-        action: "ai.extraction.failed",
-        metadata: { reason: `Unsupported MIME type: ${doc.mimeType}`, dealId },
+      await failClaim(`Unsupported MIME type: ${doc.mimeType}`);
+      await writeExtractAudit(orgId, documentId, "ai.extraction.failed", {
+        reason: `Unsupported MIME type: ${doc.mimeType}`,
+        dealId,
       });
       return;
     }
   } catch (err) {
+    const reason = String(err);
     await updateDocumentExtractionStatus(documentId, orgId, "FAILED");
-    await createAuditEvent({
-      orgId,
-      actorUserId: "system",
-      entityType: "Document",
-      entityId: documentId,
-      action: "ai.extraction.failed",
-      metadata: { reason: String(err), dealId },
+    await failClaim(reason);
+    await writeExtractAudit(orgId, documentId, "ai.extraction.failed", {
+      reason,
+      dealId,
     });
     return;
   }
 
   if (!documentText.trim()) {
     await updateDocumentExtractionStatus(documentId, orgId, "FAILED");
-    await createAuditEvent({
-      orgId,
-      actorUserId: "system",
-      entityType: "Document",
-      entityId: documentId,
-      action: "ai.extraction.failed",
-      metadata: { reason: "Empty document text", dealId },
+    await failClaim("Empty document text");
+    await writeExtractAudit(orgId, documentId, "ai.extraction.failed", {
+      reason: "Empty document text",
+      dealId,
     });
     return;
   }
 
-  // Build deal context
   const context = await buildAiContextForDeal(orgId, dealId);
   if (!context) {
     await updateDocumentExtractionStatus(documentId, orgId, "FAILED");
-    await createAuditEvent({
-      orgId,
-      actorUserId: "system",
-      entityType: "Document",
-      entityId: documentId,
-      action: "ai.extraction.failed",
-      metadata: { reason: "Deal context not found", dealId },
+    await failClaim("Deal context not found");
+    await writeExtractAudit(orgId, documentId, "ai.extraction.failed", {
+      reason: "Deal context not found",
+      dealId,
     });
     return;
   }
 
-  // Run extractions (key terms + clauses in parallel)
   const [termsResult, clausesResult] = await Promise.all([
     extractDocumentTerms({ documentId, dealId, orgId, documentText, context }),
     extractDocumentClauses({ documentId, dealId, orgId, documentText, context }),
   ]);
 
-  // Merge results
   const bothFailed = !termsResult.success && !clausesResult.success;
   const mergedResult = {
     success: termsResult.success || clausesResult.success,
@@ -197,27 +235,44 @@ export async function handleDocumentExtract(
     latencyMs: Math.max(termsResult.latencyMs, clausesResult.latencyMs),
   };
 
-  // Persist
-  await persistDocumentExtractionResults({
-    orgId,
-    documentId,
-    dealId,
-    result: mergedResult,
-    inputContext: context,
-  });
-
-  await createAuditEvent({
-    orgId,
-    actorUserId: "system",
-    entityType: "Document",
-    entityId: documentId,
-    action: mergedResult.success ? "ai.extraction.completed" : "ai.extraction.failed",
-    metadata: {
-      dealId,
-      keyTermCount: mergedResult.keyTerms.length,
-      clauseCount: mergedResult.clauses.length,
-      redFlagCount: mergedResult.redFlags.length,
-      failureReason: mergedResult.failureReason,
-    },
-  });
+  try {
+    await db.$transaction(async (tx) => {
+      await persistDocumentExtractionResults(
+        {
+          orgId,
+          documentId,
+          dealId,
+          result: mergedResult,
+          inputContext: context,
+        },
+        tx,
+      );
+      await completeWorkerJob(tx, claim.claimId);
+      const completedAction = mergedResult.success
+        ? "ai.extraction.completed"
+        : "ai.extraction.failed";
+      const existing = await tx.auditEvent.count({
+        where: { organizationId: orgId, entityId: documentId, action: completedAction },
+      });
+      if (existing === 0) {
+        await appendTransactionalAudit(tx, {
+          orgId,
+          actor: { kind: "system", name: SYSTEM_ACTORS.DOCUMENT_EXTRACT_WORKER },
+          entityType: "Document",
+          entityId: documentId,
+          action: completedAction,
+          metadata: {
+            dealId,
+            keyTermCount: mergedResult.keyTerms.length,
+            clauseCount: mergedResult.clauses.length,
+            redFlagCount: mergedResult.redFlags.length,
+            failureReason: mergedResult.failureReason,
+          },
+        });
+      }
+    });
+  } catch (err) {
+    await failClaim(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
 }
