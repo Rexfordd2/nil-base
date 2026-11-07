@@ -4,10 +4,10 @@ This packet is for a later production decision. It does not approve a production
 
 ## Source
 
-- Workspace branch before this work: `cursor/foundation-recovery-20260912`
-- Commit created for this work: see the implementation commit on `cursor/functional-demo-20261107`
-- Live site checked on 2026-11-07: `https://nilbase.io/demo` still renders the static “Advisor workflow overview” table. That page is not this interactive demo.
-- A Vercel production deployment SHA was not read from the Vercel API in this session. A READY deployment was not treated as proof.
+- Implementation branch: `cursor/functional-demo-20261107`
+- Implementation commit: `433329e373d8becd6ea19040ccfabbb585e32399`
+- Parent commit: `c21e4ee04974de351e78553bc427b177ee0d3a1e` on `cursor/foundation-recovery-20260912`
+- Production deployment `dpl_c9YDWNRA9MqCLUDAZHQx7oxzJ7AS` (`nil-base-8zn6469ag-athleteledger.vercel.app`) is READY and aliased to `https://nilbase.io`. It was created June 1, 2026. Its inspect payload did not include a git SHA. The live `/demo` page is still the static advisor overview, so this READY state is not this commit and is not an end-to-end demo.
 
 ## What was completed
 
