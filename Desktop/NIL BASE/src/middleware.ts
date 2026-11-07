@@ -16,6 +16,9 @@ function isDemoPath(pathname: string): boolean {
 }
 
 function demoOnly(req: NextRequest) {
+  if (req.nextUrl.pathname === "/") {
+    return NextResponse.redirect(new URL("/demo", req.url));
+  }
   if (!isDemoPath(req.nextUrl.pathname)) {
     return NextResponse.json(
       { error: "This preview serves the public simulated demo only." },

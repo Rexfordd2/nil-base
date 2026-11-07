@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("public interactive demo", () => {
+  test("root route opens the simulated demo", async ({ page }) => {
+    test.skip(!process.env["PLAYWRIGHT_BASE_URL"], "Runs against the hosted demo only.");
+    const response = await page.goto("/");
+    expect(response?.status() ?? 500).toBeLessThan(400);
+    await expect(page).toHaveURL(/\/demo$/);
+    await expect(page.getByRole("status")).toContainText("SIMULATED DEMO — NO REAL DEALS OR OFFICIAL APPROVALS");
+  });
+
   test("walks a fictional deal without an account and keeps the browser session", async ({ page }) => {
     const privateCalls: string[] = [];
     page.on("request", (request) => {
