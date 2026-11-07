@@ -14,6 +14,17 @@ const markerPath = path.join(root, ".next-build-dir");
 await fs.writeFile(markerPath, `${buildDir}\n`, "utf8");
 console.log(`[next-build] using dist dir: ${buildDir}`);
 
+const prismaCli = path.join(root, "node_modules", "prisma", "build", "index.js");
+const generate = spawn(process.execPath, [prismaCli, "generate"], {
+  stdio: "inherit",
+  cwd: root,
+  env: process.env,
+});
+const generateCode = await new Promise((resolve) => {
+  generate.on("exit", (code) => resolve(code ?? 1));
+});
+if (generateCode !== 0) process.exit(generateCode);
+
 const nextCli = path.join(root, "node_modules", "next", "dist", "bin", "next");
 const child = spawn(process.execPath, [nextCli, "build"], {
   stdio: "inherit",
