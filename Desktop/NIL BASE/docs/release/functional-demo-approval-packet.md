@@ -7,7 +7,8 @@ This packet records what was verified. It does not approve a production deploy, 
 - Repository: private `Rexfordd2/nil-base`
 - Git root on this machine: the user home directory. The application is the subtree `Desktop/NIL BASE`.
 - Branch: `cursor/functional-demo-20261107`
-- Remote branch SHA after the build fixes: `fb91086e0bc4175e6a772ee35867b0475f7d04b2`
+- Hosted and tested application SHA: `fb91086e0bc4175e6a772ee35867b0475f7d04b2`
+- Evidence commit `11c43d9aeb066bdb064e0ab36f53506f2dc97c94` records the Playwright assertions and the first copy of this packet. It was not deployed. The Preview under test remains the SHA above.
 - Feature commit: `433329e373d8becd6ea19040ccfabbb585e32399`
 - Earlier candidate: `031d5e58ddbb77eb65fafc7800b78b448cfb3245` (pushed, then superseded by the build fixes)
 - Build-fix commits on top of the candidate:
