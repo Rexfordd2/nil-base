@@ -125,4 +125,16 @@ Nothing in this packet authorizes:
 - running the new migration on production
 - copying production credentials into Preview
 
-The one decision needed next is whether to publish the tested demo-only build to `nilbase.io` with `DEMO_MODE=true` and private routes closed. That decision is not approval for Gate B.
+The founder approved Gate A on November 7, 2026. The promotion was rolled back. Gate B was not started.
+
+## Production promotion attempt
+
+A clean archive of `fb91086e0bc4175e6a772ee35867b0475f7d04b2` was deployed as production deployment `dpl_BPXExMwmiYvZHUChPiuXWh8SDZnD` without assigning `nilbase.io`. `DEMO_MODE=true`. Clerk and storage used non-production placeholders. The database URL for that deployment could not reach the production database, and no migration was run.
+
+Hosted Playwright on the staged URL, then again on `https://nilbase.io` after promotion: 4 passed. `/demo` showed the simulated banner, the California, Division I, and brand scenarios, and private routes returned 404. The production database was not migrated.
+
+`https://nilbase.io/` then returned HTTP 500. The root page calls Clerk `auth()` before rendering the marketing page, and this demo build does not initialize Clerk. `/demo` and `/product` returned 200. That root failure is a critical regression against the previous site, which redirected `/` to `/demo`.
+
+The previous production deployment `dpl_c9YDWNRA9MqCLUDAZHQx7oxzJ7AS` was promoted back and again owns `nilbase.io`. `https://nilbase.io/` returns 307 to `/demo`, and `/api/health` is the previous mocked demo response. The failed candidate remains available for inspection and is not aliased to the public domain.
+
+The next Gate A attempt needs a new commit where `/` renders the public demo without calling Clerk, a new staged production test of both `/` and `/demo`, and a separate founder approval. That fix is not included here.
