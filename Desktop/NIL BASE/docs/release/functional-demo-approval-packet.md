@@ -137,4 +137,18 @@ Hosted Playwright on the staged URL, then again on `https://nilbase.io` after pr
 
 The previous production deployment `dpl_c9YDWNRA9MqCLUDAZHQx7oxzJ7AS` was promoted back and again owns `nilbase.io`. `https://nilbase.io/` returns 307 to `/demo`, and `/api/health` is the previous mocked demo response. The failed candidate remains available for inspection and is not aliased to the public domain.
 
-The next Gate A attempt needs a new commit where `/` renders the public demo without calling Clerk, a new staged production test of both `/` and `/demo`, and a separate founder approval. That fix is not included here.
+The corrected release below is that next attempt.
+
+## Corrected release
+
+Commit `a5ab9e09ca0e317ad94e6de4f32969ebca6f42fe` redirects `/` to `/demo` in demo mode before Clerk, the database, or organization services run. With demo mode off, the previous authenticated home remains in place.
+
+Production deployment `dpl_DmSrtuWFqL47eeXcRVd7ZoZDHe7i` was staged without `nilbase.io`, passed 5 of 5 hosted Playwright tests, and was then promoted. Public checks without a testing bypass:
+
+- `GET https://nilbase.io/` returns 307 to `/demo`
+- `GET https://nilbase.io/demo` returns 200
+- `/dashboard` returns 404
+- No error-level runtime logs and no HTTP 500s were recorded after promotion
+- `/api/health` returns 503 because this demo deployment is not connected to the production database
+
+`dpl_c9YDWNRA9MqCLUDAZHQx7oxzJ7AS` remains Ready for rollback. Gate B has not started. A documentation commit after this release does not change the running build.
