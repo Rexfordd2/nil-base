@@ -10,6 +10,13 @@ export default defineConfig({
   use: {
     baseURL: process.env["PLAYWRIGHT_BASE_URL"] ?? "http://localhost:3000",
     trace: "on-first-retry",
+    ...(process.env["VERCEL_AUTOMATION_BYPASS_SECRET"]
+      ? {
+          extraHTTPHeaders: {
+            "x-vercel-protection-bypass": process.env["VERCEL_AUTOMATION_BYPASS_SECRET"],
+          },
+        }
+      : {}),
   },
   projects: [
     {

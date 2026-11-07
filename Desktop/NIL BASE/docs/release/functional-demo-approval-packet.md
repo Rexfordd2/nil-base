@@ -1,63 +1,127 @@
 # Functional demo release packet — November 7, 2026
 
-This packet is for a later production decision. It does not approve a production deploy.
+This packet records what was verified. It does not approve a production deploy, a production migration, or a change to `https://nilbase.io`.
 
 ## Source
 
-- Implementation branch: `cursor/functional-demo-20261107`
-- Implementation commit: `433329e373d8becd6ea19040ccfabbb585e32399`
-- Parent commit: `c21e4ee04974de351e78553bc427b177ee0d3a1e` on `cursor/foundation-recovery-20260912`
-- Production deployment `dpl_c9YDWNRA9MqCLUDAZHQx7oxzJ7AS` (`nil-base-8zn6469ag-athleteledger.vercel.app`) is READY and aliased to `https://nilbase.io`. It was created June 1, 2026. Its inspect payload did not include a git SHA. The live `/demo` page is still the static advisor overview, so this READY state is not this commit and is not an end-to-end demo.
+- Repository: private `Rexfordd2/nil-base`
+- Git root on this machine: the user home directory. The application is the subtree `Desktop/NIL BASE`.
+- Branch: `cursor/functional-demo-20261107`
+- Remote branch SHA after the build fixes: `fb91086e0bc4175e6a772ee35867b0475f7d04b2`
+- Feature commit: `433329e373d8becd6ea19040ccfabbb585e32399`
+- Earlier candidate: `031d5e58ddbb77eb65fafc7800b78b448cfb3245` (pushed, then superseded by the build fixes)
+- Build-fix commits on top of the candidate:
+  - `ddb3a49c8b2d164efd6ed0a83a5113567d4fbbf9` — public demo can build without production Clerk or storage credentials
+  - `fb91086e0bc4175e6a772ee35867b0475f7d04b2` — `prisma generate` runs during the Vercel build
+- The local worktree still has unrelated uncommitted edits. Those files were not pushed and were not deployed.
+- No `.env`, credential file, or private athlete export is in the branch. Committed env files are examples. The only AWS-looking key in tests is the public `AKIAIOSFODNN7EXAMPLE` sample.
 
-## What was completed
+## Preview deployment
 
-- Cited rule register and pain-point map in `docs/research/`.
-- Deterministic guidance engine used by the demo and the authenticated deal check. Division I NIL Go timing is not applied to high school, NAIA, Division II, or Division III.
-- Public `/demo` simulation with three fictional scenarios, role views, editable terms, revision flow, evidence packet, deliverables, mock payment records, session persistence, and reset. No organization database writes.
-- Authenticated pathway, activity, and guardian pages. Guardian access requires a linked user, an explicit grant, a matching scope, and a known date of birth.
-- Compliance queue and deal-check page. Official clearance is a separate field and is rejected without a reference, an evidence note, and an attestation.
-- Additive migration `20261107181500_family_pathway_and_clearance`. It was not applied to production.
+- Project: `nil-base` (`prj_KHytDjCihCLqqqpz0E82GATnvQP5`), team `athleteledger` (`team_3afvMrd9BHXAk9ULFIuSRIfo`)
+- Source: a git archive of `Desktop/NIL BASE` at `fb91086e0bc4175e6a772ee35867b0475f7d04b2`, extracted outside the home git root and uploaded as 380 files. Parent-workspace files, `node_modules`, and env files were not uploaded.
+- Deployment ID: `dpl_96yC1oq8zumFEr97XKR66C2tcLRn`
+- Preview URL: `https://nil-base-arf6rd8na-athleteledger.vercel.app`
+- Environment: Preview (`target` is not production)
+- Status: READY
+- Build: Next.js 15.5.13 compiled, Prisma Client generated, serverless output created
+- Protection: Vercel Authentication remains `all_except_custom_domains`. An unauthenticated request to `/demo` returns 302 to Vercel SSO. Hosted tests used a short-lived automation bypass and did not disable protection.
+- Preview secrets: `DEMO_MODE=true` plus obvious non-production placeholders for Clerk and S3. Production Clerk, S3, and database values were not copied. The existing Preview `DATABASE_URL` ciphertext is different from Production.
+- `nilbase.io` was not assigned. Production deployment `dpl_c9YDWNRA9MqCLUDAZHQx7oxzJ7AS` is still READY and still owns `nilbase.io`.
+- Project framework preset was empty and treated the successful Next build as a static `public/` site. It is now `nextjs`. That setting does not replace the current production deployment. The next production build will use the Next.js builder.
 
-## What is deferred
+The first GitHub-connected deployment of this branch (`dpl_95xgcioAr41vPtMhuhfKvG39sWcv`) built the parent repository root in 0ms and is not this application. The first isolated upload (`dpl` from `031d5e5`) failed because Clerk and S3 variables were required. A later isolated upload compiled Next.js and then failed until `prisma generate` ran in the build.
 
-- NIL Go submission, payments, email, and PDF export.
-- A hosted preview deployment. Local Playwright passed. `https://nilbase.io/demo` was not updated.
-- Applying the new migration to any shared database.
-- NJCAA primary bylaws, the full 2026-27 CIF Constitution, and a resolved reading of the CSC opt-in sentences.
-- Market-rate NIL valuation.
+## Hosted interactive demo
 
-## Tests actually run
+Played in a real browser on the Preview URL, and by Playwright Chromium against that same URL (`PLAYWRIGHT_BASE_URL`, not localhost).
 
-- `npx tsc --noEmit --incremental false`: passed.
-- ESLint on the new guidance, pathway, demo, and portal files: passed with zero warnings.
-- `npx vitest run`: 43 files, 531 tests, 0 failures. These integration tests use mocks. `npm run test:database` was not run against PostgreSQL.
-- Playwright: `tests/e2e/smoke.spec.ts` and `tests/e2e/demo.spec.ts`, 3 tests, 0 failures. The demo test edited a term, opened the parent tasks, requested a revision, saved a response into the packet, reloaded, and reset. It asserted no request to deal, athlete, organization, or dashboard APIs.
+| Check | Result |
+| --- | --- |
+| No application sign-in on `/demo` once Vercel protection is satisfied | Pass |
+| Banner `SIMULATED DEMO — NO REAL DEALS OR OFFICIAL APPROVALS` | Pass |
+| California high-school scenario, parent role, guardian task, CIF Southern Section warning | Pass |
+| Division I compensation, missing evidence, weekday estimate `2026-11-09`, labeled as not a NIL Go filing | Pass |
+| Brand scenario edit, compliance revision request, athlete response, evidence packet, history | Pass |
+| Reload keeps the edited demo; reset restores that scenario | Pass |
+| Invalid compensation is not treated as zero | Pass |
+| Payments copy says NIL Base is not sending money | Pass |
+| No requests to deal, athlete, organization, or payment APIs during the journeys | Pass |
+| Keyboard activation and a 390px layout | Pass |
+| `/dashboard` on this preview | 404 |
+| Unauthenticated request without the bypass | 302 to Vercel SSO |
 
-## Tenant and demo separation
+Playwright file `tests/e2e/demo.spec.ts`: 4 passed against the Preview URL after the final assertion fixes. Those assertion fixes do not change the running application.
 
-- Demo state is `sessionStorage` key `nilbase.simulated-demo.v1`. The serialized initial bundle has no `organizationId`.
-- The demo reducer cannot record “officially cleared” without a reference, a note, and an attestation, and even then the result stays in the browser.
-- Guardian and pathway services query with the organization scope. The guardian deal list is limited to the authorized athlete.
-- Unknown date of birth never grants guardian access. A minor-guardian scope does not open an adult record.
+## PostgreSQL integration
 
-## Runtime requirements
+Target: a new local database `alumni_network_test` on `127.0.0.1:5433`. The previous local database of that name held synthetic QA rows and three migrations that are not in this branch. It was renamed to `alumni_network_test_prior_20261107` and was not modified. Production and the Vercel Preview database were not migrated.
 
-- Web: Next.js, Clerk in authenticated mode. `/demo` is already a public route in `src/proxy.ts`.
-- Database: PostgreSQL. Deploy the additive migration before opening `/portal/pathway`, `/dashboard/compliance`, or the deal-check page. Existing deal rows stay valid because deal status values were not renamed.
-- Storage: unchanged. The demo does not upload files. Real documents still use signed URLs.
-- Worker: unchanged. Document extraction and packet summary still require an AI key. The new checklist does not call a model, so an AI outage does not block it.
-- Demo data must not be pointed at the production database. Do not set a demo tenant that can read real organizations.
+`prisma migrate deploy` applied these six migrations, including `20261107181500_family_pathway_and_clearance`:
 
-## Rollback
+1. `20260327202712_init_postgres_baseline`
+2. `20260911220000_alumni_network`
+3. `20260912230000_alumni_contact_revisions`
+4. `20260912240000_foundation_outbox_clerk`
+5. `20260912250000_worker_claims_membership_revocations`
+6. `20261107181500_family_pathway_and_clearance`
 
-- Application: deploy the previous Vercel or Railway build. The previous public `/demo` behavior is the static overview or the athlete redirect, depending on which build is current.
-- Database: the new tables and columns are additive. Rolling the app back does not require dropping them. Do not run `prisma migrate reset`. If the new tables must be removed, write a reviewed down migration after confirming no production rows were written.
-- Do not roll back by deleting `deal_status` values. This change did not add or remove those values.
+The new migration is additive. It adds enums, two nullable-default columns on `athlete_guardians`, tables `athlete_pathway_profiles` and `deal_commercial_postures`, foreign keys to organizations, athletes, deals, and users, and indexes on organization plus athlete, official outcome, and activity phase. It does not rename deal status values. Existing deal rows remain valid. Rollback of the app does not require dropping the tables. Do not run `prisma migrate reset`. A down migration is required only if the new tables must be removed after confirming they hold no production rows.
 
-## Production decision
+`npx vitest run --config vitest.database.config.ts`: 4 files, 47 tests, 0 failures. This includes the existing alumni, foundation, and recovery suites plus `tests/database/family-pathway.test.ts`. Clerk identity was stubbed. Writes and reads used PostgreSQL.
 
-**NO-GO.** Do not promote this to `nilbase.io` until:
+Proved on that database:
 
-1. The migration is applied to a copy of production data and the authenticated pathway, guardian denial, and compliance queue are exercised with two real organizations.
-2. A preview URL is opened and the Playwright demo journey is repeated there.
-3. The founder approves the production release.
+1. An athlete pathway row remains after the portal session is cleared and is readable again when the same athlete returns.
+2. A guardian with a linked user, `portalAuthorized`, `MINOR_GUARDIAN`, and a minor date of birth can open that athlete. Clearing the date of birth denies access.
+3. A guardian row with `portalAuthorized=false` and scope `NONE` is denied.
+4. Organization B cannot read Organization A's athlete, deal, or document through organization-scoped queries, and cannot open Organization A's deal analysis.
+5. A viewer cannot change deal status. An advisor move from Draft to Review is stored and audited as `deal.status.changed`. A compliance reviewer resolving a risk issue is stored and audited as `risk-issue.resolved`.
+6. `OFFICIALLY_CLEARED_VERIFIED` is rejected without a reference, a sufficient evidence note, and an attestation. With those fields, the official outcome is stored separately and the internal deal status stays Review.
+7. The existing deal transition still works after the new tables exist.
+8. Organization B's download lookup for Organization A's document returns not found. The document remains readable only inside Organization A.
+
+## Other checks on the tested source
+
+- `npx tsc --noEmit --incremental false`: passed after `@/worker/*` was added to `tsconfig.json`.
+- ESLint on the demo middleware, layout, demo-mode module, build script, and new tests: passed.
+- `npx vitest run`: 43 files, 529 tests, 0 failures. These are not the PostgreSQL evidence above.
+
+## Gate A — public interactive demo
+
+Ready for a founder decision. It can be shown without applying `20261107181500_family_pathway_and_clearance` to production.
+
+The safe shape is the Preview that was tested:
+
+- `DEMO_MODE=true`
+- `/demo` and the existing marketing pages are public to the application
+- `/dashboard` and other private routes return 404
+- Clerk is not initialized
+- No production database migration
+- No production alias
+
+Do not promote it by merging this branch to `main` unchanged. `main` deploys the whole application, and this branch also contains the authenticated pathway code. A demo-only promotion needs a deployment of this tested build with `DEMO_MODE=true`, or a branch cut from `fb91086e0bc4175e6a772ee35867b0475f7d04b2` that keeps that flag on for production. Authenticated pages must stay closed until Gate B.
+
+## Gate B — real authenticated NIL Base
+
+No-go. Family pathway, guardian permissions, compliance review, and persisted activity stay behind this gate until a founder approves a production migration and rollback.
+
+Still required before any production schema change:
+
+- Repeat the two-organization proof against a copy of production data, not only the empty local database
+- Confirm the production `DATABASE_URL` is the intended Railway database and take a backup
+- Apply only `prisma migrate deploy` for the six migrations above
+- Keep deal status values unchanged
+- Roll back the app by redeploying `dpl_c9YDWNRA9MqCLUDAZHQx7oxzJ7AS` if the new server fails
+- Drop the new tables only with a reviewed down migration after confirming they contain no production rows
+
+## Founder approval required
+
+Nothing in this packet authorizes:
+
+- merging `cursor/functional-demo-20261107` into `main`
+- assigning `nilbase.io` to the preview
+- running the new migration on production
+- copying production credentials into Preview
+
+The one decision needed next is whether to publish the tested demo-only build to `nilbase.io` with `DEMO_MODE=true` and private routes closed. That decision is not approval for Gate B.

@@ -73,9 +73,10 @@ test.describe("public interactive demo", () => {
     await page.getByLabel("Guardian review").selectOption("requested");
     await page.getByRole("tab", { name: "Tasks" }).click();
     await expect(page.getByTestId("role-tasks")).toContainText("Parent or guardian");
-    await expect(page.getByText("CIF Southern Section")).toBeVisible();
+    await expect(page.getByRole("link", { name: /CIF Southern Section/ })).toBeVisible();
 
     await page.getByRole("button", { name: "NCAA Division I athlete" }).click();
+    await page.getByRole("tab", { name: "Deal" }).click();
     await page.getByLabel("Cash compensation").fill("1500");
     await expect(page.getByTestId("reporting-deadline")).toContainText("Weekday estimate");
     await expect(page.getByText("It is not a NIL Go filing")).toBeVisible();
@@ -84,6 +85,7 @@ test.describe("public interactive demo", () => {
     await expect(page.getByText(/^Missing:/).first()).toBeVisible();
 
     await page.getByRole("button", { name: "Brand, representative, and compliance" }).click();
+    await page.getByRole("tab", { name: "Deal" }).click();
     await page.getByLabel("Business purpose").fill("Promote the fictional shoe. No school marks.");
     await page.getByRole("button", { name: "Compliance", exact: true }).click();
     await page.getByRole("tab", { name: "Tasks" }).click();
@@ -102,7 +104,8 @@ test.describe("public interactive demo", () => {
     await page.reload();
     await expect(page.getByLabel("Business purpose")).toHaveValue("Promote the fictional shoe. No school marks.");
     await page.getByRole("button", { name: "Reset demo" }).click();
-    await expect(page.getByTestId("workflow-status")).toHaveText("Draft");
+    await expect(page.getByLabel("Business purpose")).toHaveValue("Promote notebooks that are sold to the public");
+    await expect(page.getByTestId("workflow-status")).toHaveText("Internal review");
     expect(privateCalls).toEqual([]);
   });
 
