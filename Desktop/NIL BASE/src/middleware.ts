@@ -1,43 +1,62 @@
 /**
  * Next.js middleware — authentication gate.
  *
- * Uses Clerk's clerkMiddleware to:
- * - Protect all routes except the public paths listed below.
- * - Redirect unauthenticated users to Clerk's hosted sign-in page.
- *
- * Org-state routing (no active org -> select org, no memberships -> onboarding)
- * is handled at the page/layout level, not here, because it requires DB access.
- *
- * Public paths (no auth required):
- *   /sign-in      — Clerk hosted sign-in
- *   /sign-up      — Clerk hosted sign-up
- *   /api/webhooks — Clerk webhook endpoint (verified via svix signature instead)
+ * DEMO_MODE=true serves only the public simulated demo and health check.
+ * Clerk is imported only for live mode, so a demo preview does not need
+ * production Clerk credentials.
  */
-import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
+import { NextResponse } from "next/server";
+import type { NextFetchEvent, NextRequest } from "next/server";
+import { isDemoModeEnabled } from "@/lib/demo-mode";
 
-const isPublicRoute = createRouteMatcher([
-  "/",
-  "/product",
-  "/how-it-works",
-  "/for-teams",
-  "/book-demo",
-  "/sign-in(.*)",
-  "/sign-up(.*)",
-  "/api/health(.*)",
-  "/api/webhooks(.*)",
-]);
+const DEMO_PATHS = ["/", "/product", "/how-it-works", "/for-teams", "/book-demo", "/demo", "/api/health"];
 
-export default clerkMiddleware(async (auth, req) => {
-  if (!isPublicRoute(req)) {
-    await auth.protect();
+function isDemoPath(pathname: string): boolean {
+  return DEMO_PATHS.some((path) => pathname === path || (path !== "/" && pathname.startsWith(`${path}/`)));
+}
+
+function demoOnly(req: NextRequest) {
+  if (!isDemoPath(req.nextUrl.pathname)) {
+    return NextResponse.json(
+      { error: "This preview serves the public simulated demo only." },
+      { status: 404 },
+    );
   }
-});
+  return NextResponse.next();
+}
+
+async function liveMiddleware(req: NextRequest, event: NextFetchEvent) {
+  const { clerkMiddleware, createRouteMatcher } = await import("@clerk/nextjs/server");
+  const isPublicRoute = createRouteMatcher([
+    "/",
+    "/product",
+    "/how-it-works",
+    "/for-teams",
+    "/book-demo",
+    "/demo(.*)",
+    "/sign-in(.*)",
+    "/sign-up(.*)",
+    "/api/health(.*)",
+    "/api/webhooks(.*)",
+  ]);
+
+  const handler = clerkMiddleware(async (auth, request) => {
+    if (!isPublicRoute(request)) {
+      await auth.protect();
+    }
+  });
+
+  return handler(req, event);
+}
+
+export default function middleware(req: NextRequest, event: NextFetchEvent) {
+  if (isDemoModeEnabled()) return demoOnly(req);
+  return liveMiddleware(req, event);
+}
 
 export const config = {
   matcher: [
-    // Skip Next.js internals and all static files.
     "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
-    // Always run for API routes.
     "/(api|trpc)(.*)",
   ],
 };

@@ -6,7 +6,9 @@ const root = process.cwd();
 const configuredDir = process.env.NEXT_BUILD_DIR;
 const buildDir = configuredDir && configuredDir.trim()
   ? configuredDir.trim()
-  : `.next-build-${Date.now()}`;
+  : process.env.VERCEL === "1"
+    ? ".next"
+    : `.next-build-${Date.now()}`;
 
 const markerPath = path.join(root, ".next-build-dir");
 await fs.writeFile(markerPath, `${buildDir}\n`, "utf8");

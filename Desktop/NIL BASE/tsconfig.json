@@ -42,6 +42,9 @@
       ],
       "@/test/*": [
         "./src/test/*"
+      ],
+      "@/worker/*": [
+        "./worker/*"
       ]
     },
     "outDir": "./.next",
