@@ -52,6 +52,9 @@ export function SalesLandingPage() {
             <Link href="/for-teams" className="hover:text-white">
               For reps, attorneys, collectives
             </Link>
+            <Link href="/demo" className="hover:text-white">
+              Try the demo
+            </Link>
           </div>
           <div className="flex items-center gap-2">
             <Link

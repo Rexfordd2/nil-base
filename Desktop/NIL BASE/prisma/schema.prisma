@@ -184,6 +184,39 @@ enum DealMetricEventType {
   DEAL_REVISED_INTERNALLY
 }
 
+enum AgeBand {
+  UNDER_18
+  EIGHTEEN_OR_OLDER
+  UNKNOWN
+}
+
+enum AthletePathwayKind {
+  HIGH_SCHOOL
+  COLLEGE
+  TRANSFER
+  OTHER
+}
+
+enum OfficialOutcomeStatus {
+  NOT_RECORDED
+  REPORTED_EXTERNALLY
+  EXTERNAL_REVISION_REQUESTED
+  OFFICIALLY_CLEARED_VERIFIED
+  NOT_CLEARED
+}
+
+enum ActivityPhase {
+  INTAKE
+  FULFILLMENT
+  CLOSED
+}
+
+enum GuardianAccessScope {
+  NONE
+  MINOR_GUARDIAN
+  ADULT_EXPLICIT
+}
+
 /// Advisor-side tenant root synced from Clerk organizations.
 model Organization {
   id                  String                   @id @default(uuid()) @db.Uuid
@@ -224,6 +257,8 @@ model Organization {
   outboxEvents        OutboxEvent[]
   workerJobClaims     WorkerJobClaim[]
   membershipRevocations MembershipRevocation[]
+  pathwayProfiles     AthletePathwayProfile[]
+  commercialPostures  DealCommercialPosture[]
 
   @@map("organizations")
 }
@@ -257,6 +292,7 @@ model User {
   requestedExports          ExportArtifact[]         @relation("ExportArtifactRequestedBy")
   createdPortalTasks        PortalTask[]             @relation("PortalTaskCreatedBy")
   linkedAthleteProfile      Athlete?                 @relation("AthletePortalUser")
+  verifiedOfficialOutcomes  DealCommercialPosture[]  @relation("OfficialOutcomeVerifier")
   receivedNotifications     Notification[]           @relation("NotificationRecipient")
 
   @@index([email])
@@ -307,6 +343,7 @@ model Athlete {
   documents         Document[]               @relation("AthleteDocuments")
   timelineEvents    TimelineEvent[]          @relation("AthleteTimelineEvents")
   portalTasks       PortalTask[]             @relation("AthletePortalTasks")
+  pathwayProfile    AthletePathwayProfile?
 
   @@index([organizationId, lastName, firstName])
   @@index([organizationId, sport])
@@ -363,13 +400,16 @@ model AthleteGuardian {
   userId         String?      @db.Uuid
   name           String
   relationship   String
-  contactEmail   String?
-  contactPhone   String?
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
-  organization   Organization @relation(fields: [organizationId], references: [id])
-  athlete        Athlete      @relation(fields: [athleteId], references: [id])
-  user           User?        @relation("AthleteGuardianUser", fields: [userId], references: [id])
+  contactEmail     String?
+  contactPhone     String?
+  /// Explicit grant. A guardian row alone is not permission to open an athlete record.
+  portalAuthorized Boolean              @default(false)
+  accessScope      GuardianAccessScope  @default(NONE)
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  organization     Organization         @relation(fields: [organizationId], references: [id])
+  athlete          Athlete              @relation(fields: [athleteId], references: [id])
+  user             User?                @relation("AthleteGuardianUser", fields: [userId], references: [id])
 
   @@index([organizationId, athleteId])
   @@index([userId])
@@ -427,6 +467,7 @@ model Deal {
   timelineEvents        TimelineEvent[]        @relation("DealTimelineEvents")
   portalTasks           PortalTask[]           @relation("DealPortalTasks")
   alumniOpportunities   AlumniOpportunity[]
+  commercialPosture     DealCommercialPosture?
 
   @@unique([organizationId, id])
 
@@ -1058,4 +1099,77 @@ model AlumniActivity {
 
   @@index([organizationId, opportunityId, createdAt])
   @@map("alumni_activities")
+}
+
+/// Family-facing pathway answers. Does not store identity documents or tax identifiers.
+model AthletePathwayProfile {
+  id                           String              @id @default(uuid()) @db.Uuid
+  organizationId               String              @db.Uuid
+  athleteId                    String              @unique @db.Uuid
+  ageBand                      AgeBand             @default(UNKNOWN)
+  jurisdiction                 String?
+  pathway                      AthletePathwayKind  @default(OTHER)
+  governingBody                String?
+  division                     String?
+  schoolName                   String?
+  desiredActivity              String?
+  hasProposedDeal              Boolean             @default(false)
+  parentInvolved               Boolean             @default(false)
+  advisorInvolved              Boolean             @default(false)
+  complianceReviewerInvolved   Boolean             @default(false)
+  createdAt                    DateTime            @default(now())
+  updatedAt                    DateTime            @updatedAt
+  organization                 Organization        @relation(fields: [organizationId], references: [id])
+  athlete                      Athlete             @relation(fields: [athleteId], references: [id])
+
+  @@index([organizationId, athleteId])
+  @@map("athlete_pathway_profiles")
+}
+
+/// Commercial terms and official-outcome evidence kept separate from Deal.status.
+/// Deal.status is the internal workflow. officialOutcome is never inferred from it.
+model DealCommercialPosture {
+  id                          String                @id @default(uuid()) @db.Uuid
+  organizationId              String                @db.Uuid
+  dealId                      String                @unique @db.Uuid
+  cashAmount                  Decimal?              @db.Decimal(12, 2)
+  noncashValue                Decimal?              @db.Decimal(12, 2)
+  contingentValue             Decimal?              @db.Decimal(12, 2)
+  paymentTiming               String?
+  deliverableSummary          String?
+  timeCommitment              String?
+  termLength                  String?
+  renewal                     String?
+  geographicScope             String?
+  mediaUsage                  String?
+  exclusivity                 String?
+  contentOwnership            String?
+  terminationTerms            String?
+  imageRightsAfter            String?
+  disputeResolution           String?
+  representativeFeePercent    Decimal?              @db.Decimal(5, 2)
+  businessPurpose             String?
+  schoolAffiliation           String?
+  associatedEntity            String?
+  disclosurePlan              String?
+  productOrService            String?
+  audience                    String?
+  platform                    String?
+  agreementDate               DateTime?
+  writtenTermsOnFile          Boolean               @default(false)
+  activityPhase               ActivityPhase         @default(INTAKE)
+  officialOutcome             OfficialOutcomeStatus @default(NOT_RECORDED)
+  officialSubmissionReference String?
+  officialOutcomeEvidenceNote String?
+  officialOutcomeVerifiedAt   DateTime?
+  officialOutcomeVerifiedById String?               @db.Uuid
+  createdAt                   DateTime              @default(now())
+  updatedAt                   DateTime              @updatedAt
+  organization                Organization          @relation(fields: [organizationId], references: [id])
+  deal                        Deal                  @relation(fields: [dealId], references: [id])
+  verifiedBy                  User?                 @relation("OfficialOutcomeVerifier", fields: [officialOutcomeVerifiedById], references: [id])
+
+  @@index([organizationId, officialOutcome])
+  @@index([organizationId, activityPhase])
+  @@map("deal_commercial_postures")
 }

@@ -1,0 +1,60 @@
+import { expect, test } from "@playwright/test";
+
+test.describe("public interactive demo", () => {
+  test("walks a fictional deal without an account and keeps the browser session", async ({ page }) => {
+    const privateCalls: string[] = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (url.includes("/api/deals") || url.includes("/dashboard") || url.includes("/api/athletes") || url.includes("/api/organizations")) {
+        privateCalls.push(url);
+      }
+    });
+
+    await page.goto("/demo");
+    await expect(page.getByRole("status")).toContainText("SIMULATED DEMO — NO REAL DEALS OR OFFICIAL APPROVALS");
+    await expect(page.getByRole("button", { name: "California high-school athlete and parent" })).toBeVisible();
+
+    const before = await page.getByTestId("completeness-score").textContent();
+    await page.getByLabel("School affiliation").selectOption("none");
+    await expect(page.getByTestId("completeness-score")).not.toHaveText(before ?? "");
+    await page.getByLabel("School affiliation").selectOption("uses_marks");
+    await expect(page.getByTestId("risk-list")).toContainText("School identity");
+
+    await page.getByRole("button", { name: "Parent", exact: true }).click();
+    await page.getByRole("tab", { name: "Tasks" }).click();
+    await expect(page.getByTestId("role-tasks")).toContainText("Parent or guardian");
+
+    await page.getByRole("button", { name: "Compliance", exact: true }).click();
+    await page.getByRole("button", { name: "Request revision" }).click();
+    await expect(page.getByTestId("workflow-status")).toHaveText("Needs information");
+
+    await page.getByRole("button", { name: "Athlete", exact: true }).click();
+    await page.getByLabel("Response").fill("Photos will not show the school.");
+    await page.getByRole("button", { name: "Submit response" }).click();
+    await page.getByRole("tab", { name: "Evidence packet" }).click();
+    await expect(page.getByTestId("evidence-packet")).toContainText("Photos will not show the school.");
+    await page.getByRole("tab", { name: "History" }).click();
+    await expect(page.getByTestId("demo-history")).toContainText("Revision response added");
+
+    await page.reload();
+    await expect(page.getByLabel("School affiliation")).toHaveValue("uses_marks");
+    await expect(page.getByTestId("workflow-status")).toHaveText("Internal review");
+
+    await page.getByRole("button", { name: "Reset demo" }).click();
+    await expect(page.getByLabel("School affiliation")).toHaveValue("unknown");
+    await expect(page.getByTestId("workflow-status")).toHaveText("Draft");
+    expect(privateCalls).toEqual([]);
+  });
+
+  test("supports keyboard selection and a phone-sized layout", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/demo");
+    const divisionOne = page.getByRole("button", { name: "NCAA Division I athlete" });
+    await divisionOne.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("scenario-title")).toContainText("Division I");
+    await expect(page.getByTestId("reporting-deadline")).toContainText("2026-11-09");
+    const banner = page.getByRole("status");
+    await expect(banner).toBeInViewport();
+  });
+});

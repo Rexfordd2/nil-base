@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { InteractiveDemo } from "@/components/demo/interactive-demo";
 
-export default function DemoShortcutPage() {
-  redirect("/dashboard/athletes");
+export default function DemoPage() {
+  return <InteractiveDemo />;
 }

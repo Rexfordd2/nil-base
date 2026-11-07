@@ -76,6 +76,14 @@
     background: color-mix(in srgb, var(--nb-color-shell-panel-muted) 65%, transparent);
   }
 
+  .nb-input {
+    @apply rounded-md border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-100;
+  }
+
+  .nb-button {
+    @apply min-h-11 rounded-md border border-slate-600 bg-slate-900 px-3 py-2 text-sm text-slate-100 hover:border-slate-400;
+  }
+
   .nb-kicker {
     @apply text-[10px] font-semibold uppercase text-slate-400;
     letter-spacing: var(--nb-tracking-kicker);

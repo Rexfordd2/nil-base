@@ -98,6 +98,12 @@ export default async function PortalHomePage({
         </p>
       </div>
 
+      <div className="flex flex-wrap gap-3 text-sm">
+        <Link className="text-blue-700 underline" href={`/portal/pathway?orgId=${resolvedOrgId}`}>Your pathway</Link>
+        <Link className="text-blue-700 underline" href={`/portal/activity?orgId=${resolvedOrgId}`}>My NIL activity</Link>
+        <Link className="text-blue-700 underline" href={`/portal/tasks?orgId=${resolvedOrgId}`}>Tasks</Link>
+      </div>
+
       {/* Quick link to task list */}
       {ctx.pendingTaskCount > 0 && (
         <Link
