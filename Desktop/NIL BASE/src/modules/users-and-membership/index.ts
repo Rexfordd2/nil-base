@@ -8,6 +8,7 @@ export {
   getMembershipForOrg,
   setMemberRole,
   resolveUserByClerkId,
+  resolveUserByEmail,
   resolveUserById,
   listMembershipsForUser,
   updateActiveOrganization,

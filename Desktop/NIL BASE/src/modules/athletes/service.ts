@@ -10,10 +10,12 @@
 import { requireOrgAccess } from "@/lib/auth";
 import { NotFoundError, ValidationError } from "@/lib/errors";
 import { createAuditEvent } from "@/modules/audit/service";
+import { getMembershipForOrg, resolveUserByEmail } from "@/modules/users-and-membership";
 import {
   findAthletesByOrg,
   findAthleteById as queryAthleteById,
   insertAthlete,
+  setAthletePortalUser,
   updateAthleteRecord,
   insertSchoolHistory,
   updateSchoolHistoryRecord,
@@ -81,7 +83,7 @@ export async function createAthlete(
     createdById: ctx.user.userId,
   };
   if (parsed.data.position !== undefined) insertData.position = parsed.data.position;
-  if (parsed.data.dateOfBirth !== undefined) insertData.dateOfBirth = parsed.data.dateOfBirth;
+  if (parsed.data.dateOfBirth instanceof Date) insertData.dateOfBirth = parsed.data.dateOfBirth;
   const athlete = await insertAthlete(insertData);
 
   await createAuditEvent({
@@ -454,6 +456,43 @@ export async function addAthleteAdvisor(
   };
 }
 
+export async function linkAthletePortalLogin(
+  orgId: string,
+  athleteId: string,
+  email: string,
+) {
+  const ctx = await requireOrgAccess(orgId, "athlete:update");
+  const athlete = await queryAthleteById(athleteId, orgId);
+  if (!athlete) throw new NotFoundError("Athlete", athleteId);
+  const account = await resolveUserByEmail(email);
+  if (!account) {
+    throw new ValidationError("That email does not have an account yet.");
+  }
+  const membership = await getMembershipForOrg(orgId, account.id);
+  if (!membership || membership.role !== "ATHLETE") {
+    throw new ValidationError(
+      "Invite that person into this organization as an athlete before linking the portal.",
+    );
+  }
+  try {
+    const updated = await setAthletePortalUser(orgId, athleteId, account.id);
+    if (updated.count !== 1) throw new NotFoundError("Athlete", athleteId);
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+      throw new ValidationError("That login is already linked to an athlete record.");
+    }
+    throw error;
+  }
+  await createAuditEvent({
+    orgId,
+    action: "athlete.portal.linked",
+    entityType: "Athlete",
+    entityId: athleteId,
+    actorUserId: ctx.user.userId,
+    after: { portalUserId: account.id },
+  });
+}
+
 // ─── Guardian ─────────────────────────────────────────────────────────────────
 
 export async function addAthleteGuardian(
@@ -486,8 +525,11 @@ export async function addAthleteGuardian(
     relationship: parsed.data.relationship,
   };
   if (input.userId !== undefined) grdData.userId = input.userId;
-  if (parsed.data.contactEmail !== undefined)
+  if (parsed.data.contactEmail !== undefined) {
     grdData.contactEmail = parsed.data.contactEmail;
+    const linkedUser = await resolveUserByEmail(parsed.data.contactEmail);
+    if (linkedUser) grdData.userId = linkedUser.id;
+  }
   if (parsed.data.contactPhone !== undefined)
     grdData.contactPhone = parsed.data.contactPhone;
   const record = await insertAthleteGuardian(grdData);

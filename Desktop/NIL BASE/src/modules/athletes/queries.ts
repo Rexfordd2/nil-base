@@ -107,6 +107,17 @@ export async function findAthleteById(id: string, organizationId: string) {
   });
 }
 
+export async function setAthletePortalUser(
+  organizationId: string,
+  athleteId: string,
+  portalUserId: string,
+) {
+  return db.athlete.updateMany({
+    where: { id: athleteId, organizationId },
+    data: { portalUserId },
+  });
+}
+
 export async function insertAthlete(data: {
   organizationId: string;
   firstName: string;

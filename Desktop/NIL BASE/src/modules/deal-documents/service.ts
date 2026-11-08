@@ -25,6 +25,48 @@ import {
 import { requestUploadUrlSchema, linkDocumentSchema } from "./validators";
 import type { CreateDocumentInput, DocumentRecord, UploadUrlResult } from "./types";
 
+const STALE_PENDING_UPLOAD_MS = 15 * 60 * 1000;
+
+/**
+ * Deletes the caller's own pending rows that outlived the upload deadline.
+ * A second call is a no-op. Confirmed documents are left in place.
+ */
+async function expireStalePendingUploads(orgId: string, userId: string): Promise<void> {
+  const cutoff = new Date(Date.now() - STALE_PENDING_UPLOAD_MS);
+  const stale = await db.document.findMany({
+    where: {
+      organizationId: orgId,
+      uploadedById: userId,
+      extractionStatus: "PENDING",
+      createdAt: { lt: cutoff },
+    },
+    select: { id: true, filename: true, dealId: true },
+  });
+  if (stale.length === 0) return;
+
+  await db.$transaction(async (tx) => {
+    for (const doc of stale) {
+      const removed = await tx.document.deleteMany({
+        where: {
+          id: doc.id,
+          organizationId: orgId,
+          extractionStatus: "PENDING",
+          uploadedById: userId,
+        },
+      });
+      if (removed.count === 0) continue;
+      await appendTransactionalAudit(tx, {
+        orgId,
+        actor: { kind: "human", userId },
+        entityType: "Document",
+        entityId: doc.id,
+        action: "document.upload.abandoned",
+        after: { filename: doc.filename, dealId: doc.dealId, reason: "expired" },
+      });
+    }
+  });
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function toDocumentRecord(row: {
@@ -76,6 +118,8 @@ export async function requestUploadUrl(input: CreateDocumentInput): Promise<Uplo
       parsed.error.flatten().fieldErrors as Record<string, string[]>,
     );
   }
+
+  await expireStalePendingUploads(input.orgId, ctx.user.userId);
 
   const entityType = input.dealId ? "deals" : "athletes";
   const entityId = (input.dealId ?? input.athleteId ?? ctx.user.userId) as string;
@@ -201,6 +245,38 @@ export async function confirmUpload(
 
   scheduleOutboxDispatch();
   return toDocumentRecord(confirmed ?? { ...doc, extractionStatus: "PROCESSING" });
+}
+
+/**
+ * Removes a document row when the signed upload never landed.
+ * Only the uploader can abandon their own still-pending row.
+ */
+export async function abandonPendingUpload(documentId: string, orgId: string): Promise<void> {
+  const ctx = await requireOrgAccess(orgId, "document:upload");
+  const doc = await findDocumentById(documentId, orgId);
+  if (!doc || doc.extractionStatus !== "PENDING" || doc.uploadedById !== ctx.user.userId) {
+    return;
+  }
+
+  await db.$transaction(async (tx) => {
+    const removed = await tx.document.deleteMany({
+      where: {
+        id: documentId,
+        organizationId: orgId,
+        extractionStatus: "PENDING",
+        uploadedById: ctx.user.userId,
+      },
+    });
+    if (removed.count === 0) return;
+    await appendTransactionalAudit(tx, {
+      orgId,
+      actor: { kind: "human", userId: ctx.user.userId },
+      entityType: "Document",
+      entityId: documentId,
+      action: "document.upload.abandoned",
+      after: { filename: doc.filename, dealId: doc.dealId },
+    });
+  });
 }
 
 // ─── getDownloadUrl ───────────────────────────────────────────────────────────

@@ -114,6 +114,7 @@ function InviteForm({ orgId }: { orgId: string }) {
           <option value="ADVISOR">Advisor</option>
           <option value="REVIEWER">Reviewer</option>
           <option value="VIEWER">Viewer</option>
+          <option value="ATHLETE">Athlete</option>
         </select>
       </div>
 

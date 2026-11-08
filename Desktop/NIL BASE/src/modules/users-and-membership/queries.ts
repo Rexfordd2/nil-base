@@ -21,6 +21,13 @@ export async function findUserByClerkId(clerkUserId: string) {
   });
 }
 
+export async function findUserByEmail(email: string) {
+  return db.user.findFirst({
+    where: { email },
+    select: { id: true, email: true, name: true },
+  });
+}
+
 export async function findUserById(userId: string) {
   return db.user.findUnique({
     where: { id: userId },

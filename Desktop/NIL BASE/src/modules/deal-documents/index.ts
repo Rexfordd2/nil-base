@@ -5,6 +5,7 @@
 export {
   requestUploadUrl,
   confirmUpload,
+  abandonPendingUpload,
   getDownloadUrl,
   attachDocumentToDeal,
   listDocumentsForDeal,

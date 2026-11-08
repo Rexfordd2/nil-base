@@ -32,6 +32,8 @@ import {
 } from "@/modules/review";
 import { listOrganizationMembers } from "@/modules/orgs";
 import { canPerform } from "@/lib/permissions";
+import { DealDocumentUpload } from "@/components/documents/deal-document-upload";
+import { getDownloadUrlAction } from "@/modules/deal-documents/actions";
 import { getAllowedNextStatuses } from "@/modules/workflow";
 import { COMPLETENESS_ISSUE_LABELS } from "@/lib/completeness";
 import { getLatestPacketForDeal, canGeneratePacket } from "@/modules/packet-builder";
@@ -170,6 +172,13 @@ export default async function DealDetailPage({
     "use server";
     const result = await addDeliverableAction(orgCtx.orgId, dealId, formData);
     if (result.data) redirect(`/dashboard/athletes/${athleteId}/deals/${dealId}`);
+  }
+
+  async function handleDownload(formData: FormData) {
+    "use server";
+    const documentId = String(formData.get("documentId") ?? "");
+    const result = await getDownloadUrlAction(orgCtx.orgId, documentId);
+    if (result.data?.url) redirect(result.data.url);
   }
 
   async function handleRunCheck(_formData: FormData) {
@@ -825,16 +834,26 @@ export default async function DealDetailPage({
             {deal.documents.map((doc) => (
               <li key={doc.id} className="flex items-center justify-between py-2 text-sm">
                 <span className="text-gray-900">{doc.filename}</span>
-                <span className="text-xs text-gray-500">
-                  {(doc.sizeBytes / 1024).toFixed(1)} KB · {doc.extractionStatus}
+                <span className="flex items-center gap-3 text-xs text-gray-500">
+                  <span>
+                    {(doc.sizeBytes / 1024).toFixed(1)} KB · {doc.extractionStatus}
+                  </span>
+                  <form action={handleDownload}>
+                    <input type="hidden" name="documentId" value={doc.id} />
+                    <button type="submit" className="font-medium text-gray-700 underline">
+                      Download
+                    </button>
+                  </form>
                 </span>
               </li>
             ))}
           </ul>
         )}
-        <p className="mt-3 text-xs text-gray-500">
-          To attach documents, use the upload flow from the athlete record.
-        </p>
+        {canUpdate ? (
+          <DealDocumentUpload orgId={orgCtx.orgId} dealId={dealId} athleteId={athleteId} />
+        ) : (
+          <p className="mt-3 text-sm text-gray-500">You can view documents. Uploads require an advisor.</p>
+        )}
       </div>
 
       {/* Packet prep */}

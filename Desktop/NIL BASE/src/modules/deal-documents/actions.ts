@@ -8,6 +8,8 @@ import { logger } from "@/lib/observability";
 import type { ActionResult } from "@/modules/athletes/actions";
 import {
   requestUploadUrl,
+  confirmUpload,
+  abandonPendingUpload,
   attachDocumentToDeal,
   listDocumentsForDeal,
   getDownloadUrl,
@@ -16,7 +18,8 @@ import type { DocumentRecord, UploadUrlResult } from "./types";
 
 function handleError<T>(err: unknown, context: string): ActionResult<T> {
   if (err instanceof ValidationError) {
-    const result: ActionResult<T> = { error: err.message };
+    const firstFieldError = Object.values(err.fieldErrors ?? {}).flat()[0];
+    const result: ActionResult<T> = { error: firstFieldError ?? err.message };
     if (err.fieldErrors !== undefined) result.fieldErrors = err.fieldErrors;
     return result;
   }
@@ -49,9 +52,40 @@ export async function requestUploadUrlAction(
       athleteId,
       dealId,
     });
-    return { data: result };
+    return {
+      data: {
+        documentId: result.documentId,
+        uploadUrl: result.uploadUrl,
+        expiresAt: result.expiresAt,
+        storageKey: "",
+      },
+    };
   } catch (err) {
     return handleError<UploadUrlResult>(err, "requestUploadUrlAction");
+  }
+}
+
+export async function abandonPendingUploadAction(
+  orgId: string,
+  documentId: string,
+): Promise<ActionResult<{ abandoned: true }>> {
+  try {
+    await abandonPendingUpload(documentId, orgId);
+    return { data: { abandoned: true } };
+  } catch (err) {
+    return handleError<{ abandoned: true }>(err, "abandonPendingUploadAction");
+  }
+}
+
+export async function confirmUploadAction(
+  orgId: string,
+  documentId: string,
+): Promise<ActionResult<DocumentRecord>> {
+  try {
+    const doc = await confirmUpload(documentId, orgId);
+    return { data: { ...doc, storageKey: "" } };
+  } catch (err) {
+    return handleError<DocumentRecord>(err, "confirmUploadAction");
   }
 }
 

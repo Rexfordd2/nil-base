@@ -1,3 +1,5 @@
+import { parseCalendarDate } from "@/lib/calendar-date";
+import { mimeTypeForFileName, putDocumentBytes } from "@/lib/storage/upload-attempt";
 import { requireActiveOrganization } from "@/modules/orgs";
 import {
   addAthleteAdvisor,
@@ -14,7 +16,7 @@ import {
   type DealCategory,
   type CompensationStructure,
 } from "@/modules/deals";
-import { confirmUpload, requestUploadUrl } from "@/modules/deal-documents";
+import { abandonPendingUpload, confirmUpload, requestUploadUrl } from "@/modules/deal-documents";
 import { canPerform } from "@/lib/permissions";
 import { NbCard } from "@/components/design-system";
 import { DealIntakeWizard } from "@/components/intake/deal-intake-wizard";
@@ -59,7 +61,11 @@ export default async function IntakePage({
       const athleteLastName = ((formData.get("athleteLastName") as string | null) ?? "").trim();
       const athleteSport = ((formData.get("athleteSport") as string | null) ?? "").trim();
       const athletePosition = ((formData.get("athletePosition") as string | null) ?? "").trim();
-      const athleteDob = parseDate(formData.get("athleteDob"));
+      const athleteDobRaw = formData.get("athleteDob");
+      const athleteDob =
+        typeof athleteDobRaw === "string" && athleteDobRaw.trim()
+          ? parseCalendarDate(athleteDobRaw)
+          : undefined;
       const repName = ((formData.get("repName") as string | null) ?? "").trim();
       const repRole = ((formData.get("repRole") as string | null) ?? "").trim() || "Representative";
       const repEmail = ((formData.get("repEmail") as string | null) ?? "").trim();
@@ -214,30 +220,38 @@ export default async function IntakePage({
       }
 
       for (const file of files) {
+        const mimeType = mimeTypeForFileName(file.name, file.type);
+        let pendingDocumentId: string | null = null;
         try {
           const upload = await requestUploadUrl({
             orgId: orgCtx.orgId,
             filename: file.name,
-            mimeType: file.type || "application/octet-stream",
+            mimeType,
             sizeBytes: file.size,
             uploadedByUserId: "",
             athleteId: athlete.id,
             dealId: deal.id,
           });
+          pendingDocumentId = upload.documentId;
 
-          const uploadResp = await fetch(upload.uploadUrl, {
-            method: "PUT",
-            headers: { "Content-Type": file.type || "application/octet-stream" },
-            body: Buffer.from(await file.arrayBuffer()),
-          });
+          const uploadResp = await putDocumentBytes(
+            upload.uploadUrl,
+            mimeType,
+            Buffer.from(await file.arrayBuffer()),
+          );
           if (!uploadResp.ok) {
+            await abandonPendingUpload(upload.documentId, orgCtx.orgId);
+            pendingDocumentId = null;
             warnings.push(`Upload failed for ${file.name} (HTTP ${uploadResp.status}).`);
             continue;
           }
 
           await confirmUpload(upload.documentId, orgCtx.orgId);
         } catch {
-          warnings.push(`Upload failed for ${file.name}.`);
+          if (pendingDocumentId) {
+            await abandonPendingUpload(pendingDocumentId, orgCtx.orgId).catch(() => undefined);
+          }
+          warnings.push(`The file was not stored. The deal record was not changed. (${file.name})`);
         }
       }
 

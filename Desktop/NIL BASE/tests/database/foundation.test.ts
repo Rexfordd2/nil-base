@@ -13,7 +13,7 @@ import {
   reconcileMembershipsFromAuthoritativeSnapshot,
   CLERK_RECEIPT_STATUSES,
 } from "@/modules/clerk-webhooks";
-import { confirmUpload, requestUploadUrl } from "@/modules/deal-documents/service";
+import { abandonPendingUpload, confirmUpload, requestUploadUrl } from "@/modules/deal-documents/service";
 import { transitionDealStatus } from "@/modules/deals/service";
 import { generatePacket } from "@/modules/packet-builder/service";
 import { handleDocumentExtract } from "@/worker/handlers/document-extract";
@@ -252,6 +252,74 @@ describe("Foundation audit reliability with real PostgreSQL", () => {
     session.failAudit = false;
     const after = await db.document.count({ where: { organizationId: orgId } });
     expect(after).toBe(before);
+  });
+
+  it("abandons one pending upload, ignores a repeat, and refuses another user's cleanup", async () => {
+    const uploaded = await requestUploadUrl({
+      orgId,
+      filename: "outage-note.txt",
+      mimeType: "text/plain",
+      sizeBytes: 18,
+      uploadedByUserId: userId,
+      dealId,
+      athleteId,
+    });
+    const statusBefore = (await db.deal.findFirst({ where: { id: dealId, organizationId: orgId } }))?.status;
+    await abandonPendingUpload(uploaded.documentId, orgId);
+    await abandonPendingUpload(uploaded.documentId, orgId);
+    expect(await db.document.findFirst({ where: { id: uploaded.documentId, organizationId: orgId } })).toBeNull();
+    expect((await db.deal.findFirst({ where: { id: dealId, organizationId: orgId } }))?.status).toBe(statusBefore);
+    expect(
+      await db.auditEvent.count({
+        where: { organizationId: orgId, entityId: uploaded.documentId, action: "document.upload.abandoned" },
+      }),
+    ).toBe(1);
+
+    const kept = await requestUploadUrl({
+      orgId,
+      filename: "kept-note.txt",
+      mimeType: "text/plain",
+      sizeBytes: 12,
+      uploadedByUserId: userId,
+      dealId,
+      athleteId,
+    });
+    session.context = { ...context, user: { ...context.user, userId: otherUserId } };
+    await abandonPendingUpload(kept.documentId, orgId);
+    session.context = context;
+    expect(
+      (await db.document.findFirst({ where: { id: kept.documentId, organizationId: orgId } }))?.extractionStatus,
+    ).toBe("PENDING");
+
+    const stale = await db.document.create({
+      data: {
+        organizationId: orgId,
+        dealId,
+        athleteId,
+        filename: "stale-pending.txt",
+        mimeType: "text/plain",
+        sizeBytes: 8,
+        storageKey: `orgs/${orgId}/deals/${dealId}/stale-pending.txt`,
+        extractionStatus: "PENDING",
+        uploadedById: userId,
+        createdAt: new Date(Date.now() - 20 * 60 * 1000),
+      },
+    });
+    await requestUploadUrl({
+      orgId,
+      filename: "fresh-note.txt",
+      mimeType: "text/plain",
+      sizeBytes: 10,
+      uploadedByUserId: userId,
+      dealId,
+      athleteId,
+    });
+    expect(await db.document.findFirst({ where: { id: stale.id, organizationId: orgId } })).toBeNull();
+    expect(
+      await db.auditEvent.count({
+        where: { organizationId: orgId, entityId: stale.id, action: "document.upload.abandoned" },
+      }),
+    ).toBe(1);
   });
 
   it("rolls back transitionDealStatus when audit insert is induced to fail", async () => {

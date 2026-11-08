@@ -5,6 +5,7 @@
  * On success, redirects back to the detail page.
  */
 import { notFound, redirect } from "next/navigation";
+import { calendarDateIso } from "@/lib/calendar-date";
 import Link from "next/link";
 import { requireActiveOrganization } from "@/modules/orgs";
 import { getAthleteById } from "@/modules/athletes";
@@ -47,7 +48,7 @@ export default async function EditAthletePage({
   }
 
   const dobValue = athlete.dateOfBirth
-    ? athlete.dateOfBirth.toISOString().split("T")[0]
+    ? calendarDateIso(athlete.dateOfBirth)
     : "";
 
   return (

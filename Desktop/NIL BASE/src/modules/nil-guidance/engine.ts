@@ -2,6 +2,7 @@
  * Deterministic NIL pathway and deal checks.
  * No network calls and no model inference. Manual workflow does not depend on AI.
  */
+import { isAtLeastAge } from "@/lib/calendar-date";
 import { ruleById, type RuleClassification, type RuleSource } from "./sources";
 
 export type AgeBand = "UNDER_18" | "EIGHTEEN_OR_OLDER" | "UNKNOWN";
@@ -534,6 +535,7 @@ export function evaluateGuardianAccess(input: {
   accessScope: GuardianAccessScope;
   athleteDateOfBirth: Date | null;
   asOf: Date;
+  timeZone?: string;
 }): { allowed: boolean; reason: string } {
   if (!input.guardianUserId || input.guardianUserId !== input.requestingUserId) {
     return { allowed: false, reason: "This guardian login is not linked to the athlete." };
@@ -544,7 +546,7 @@ export function evaluateGuardianAccess(input: {
   if (!input.athleteDateOfBirth) {
     return { allowed: false, reason: "Date of birth is missing, so NIL Base will not treat guardian authority as valid consent." };
   }
-  const adult = isAdult(input.athleteDateOfBirth, input.asOf);
+  const adult = isAdult(input.athleteDateOfBirth, input.asOf, input.timeZone ?? "UTC");
   if (adult && input.accessScope === "ADULT_EXPLICIT") {
     return { allowed: true, reason: "The adult athlete has an explicit guardian authorization on file." };
   }
@@ -557,9 +559,8 @@ export function evaluateGuardianAccess(input: {
   return { allowed: false, reason: "An adult authorization does not replace the minor-guardian scope." };
 }
 
-function isAdult(dateOfBirth: Date, asOf: Date): boolean {
-  const eighteenth = new Date(Date.UTC(dateOfBirth.getUTCFullYear() + 18, dateOfBirth.getUTCMonth(), dateOfBirth.getUTCDate()));
-  return asOf.getTime() >= eighteenth.getTime();
+function isAdult(dateOfBirth: Date, asOf: Date, timeZone: string): boolean {
+  return isAtLeastAge(dateOfBirth, asOf, 18, timeZone);
 }
 
 function roundMoney(value: number): number {

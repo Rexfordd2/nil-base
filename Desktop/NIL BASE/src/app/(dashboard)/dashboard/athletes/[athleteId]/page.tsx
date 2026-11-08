@@ -6,6 +6,7 @@
  * to users with athlete:update permission.
  */
 import Link from "next/link";
+import { formatCalendarDate } from "@/lib/calendar-date";
 import { notFound } from "next/navigation";
 import { redirect } from "next/navigation";
 import { requireActiveOrganization } from "@/modules/orgs";
@@ -15,7 +16,9 @@ import {
   addAthleteAdvisorAction,
   addAthleteGuardianAction,
   addAthleteNoteAction,
+  linkAthletePortalLoginAction,
 } from "@/modules/athletes/actions";
+import { grantGuardianAccessAction } from "@/modules/family-pathway/actions";
 import { canPerform } from "@/lib/permissions";
 
 const eligibilityLabel: Record<string, string> = {
@@ -47,10 +50,13 @@ function formatBytes(bytes: number): string {
 
 export default async function AthleteDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ athleteId: string }>;
+  searchParams: Promise<{ formError?: string }>;
 }) {
   const { athleteId } = await params;
+  const { formError } = await searchParams;
   const orgCtx = await requireActiveOrganization();
   const athlete = await getAthleteById(orgCtx.orgId, athleteId);
 
@@ -96,6 +102,29 @@ export default async function AthleteDetailPage({
     if (result.data) {
       redirect(`/dashboard/athletes/${athleteId}`);
     }
+    redirect(`/dashboard/athletes/${athleteId}?formError=${encodeURIComponent(result.error ?? "Could not add the guardian.")}`);
+  }
+
+  async function handleLinkPortal(formData: FormData) {
+    "use server";
+    const result = await linkAthletePortalLoginAction(orgCtx.orgId, athleteId, formData);
+    if (result.data) redirect(`/dashboard/athletes/${athleteId}`);
+    redirect(`/dashboard/athletes/${athleteId}?formError=${encodeURIComponent(result.error ?? "Could not link the athlete portal.")}`);
+  }
+
+  async function handleGrantGuardian(formData: FormData) {
+    "use server";
+    const guardianId = String(formData.get("guardianId") ?? "");
+    const accessScope = String(formData.get("accessScope") ?? "NONE") as
+      | "NONE"
+      | "MINOR_GUARDIAN"
+      | "ADULT_EXPLICIT";
+    const result = await grantGuardianAccessAction(orgCtx.orgId, athleteId, guardianId, {
+      portalAuthorized: formData.get("portalAuthorized") === "on",
+      accessScope,
+    });
+    if (result.data) redirect(`/dashboard/athletes/${athleteId}`);
+    redirect(`/dashboard/athletes/${athleteId}?formError=${encodeURIComponent(result.error ?? "Could not save guardian access.")}`);
   }
 
   async function handleAddNote(formData: FormData) {
@@ -112,6 +141,9 @@ export default async function AthleteDetailPage({
 
   return (
     <div className="space-y-6">
+      {formError ? (
+        <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{formError}</p>
+      ) : null}
       {/* Header */}
       <div className="flex items-start justify-between">
         <div>
@@ -164,7 +196,7 @@ export default async function AthleteDetailPage({
                 Date of birth
               </dt>
               <dd className="mt-0.5 text-sm text-gray-900">
-                {formatDate(athlete.dateOfBirth)}
+                {formatCalendarDate(athlete.dateOfBirth)}
               </dd>
             </div>
           )}
@@ -333,7 +365,7 @@ export default async function AthleteDetailPage({
             <summary className="cursor-pointer px-4 py-2 text-sm font-medium text-gray-700 hover:text-gray-900">
               + Add advisor
             </summary>
-            <ContactForm action={handleAddAdvisor} submitLabel="Add advisor" />
+            <ContactForm action={handleAddAdvisor} submitLabel="Add advisor" idPrefix="advisor" />
           </details>
         )}
       </div>
@@ -360,6 +392,33 @@ export default async function AthleteDetailPage({
                     {g.contactPhone}
                   </p>
                 )}
+                <p className="mt-0.5 text-xs text-gray-500">
+                  {g.userId ? "Login linked." : "No login linked yet."}
+                </p>
+                {canUpdate && (
+                  <form action={handleGrantGuardian} className="mt-2 flex flex-wrap items-center gap-2">
+                    <input type="hidden" name="guardianId" value={g.id} />
+                    <select
+                      name="accessScope"
+                      defaultValue="MINOR_GUARDIAN"
+                      className="rounded-md border border-gray-300 px-2 py-1 text-xs"
+                    >
+                      <option value="NONE">No access</option>
+                      <option value="MINOR_GUARDIAN">Minor guardian</option>
+                      <option value="ADULT_EXPLICIT">Adult explicit</option>
+                    </select>
+                    <label className="flex items-center gap-1 text-xs text-gray-600">
+                      <input type="checkbox" name="portalAuthorized" defaultChecked />
+                      Authorize portal
+                    </label>
+                    <button
+                      type="submit"
+                      className="rounded-md border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700"
+                    >
+                      Save access
+                    </button>
+                  </form>
+                )}
               </li>
             ))}
           </ul>
@@ -372,8 +431,31 @@ export default async function AthleteDetailPage({
             <ContactForm
               action={handleAddGuardian}
               submitLabel="Add guardian"
+              idPrefix="guardian"
             />
           </details>
+        )}
+        {canUpdate && (
+          <form action={handleLinkPortal} className="mt-4 flex flex-wrap items-end gap-2">
+            <div>
+              <label htmlFor="portal-email" className="mb-1 block text-xs font-medium text-gray-700">
+                Athlete login email
+              </label>
+              <input
+                id="portal-email"
+                name="email"
+                type="email"
+                required
+                className="rounded-md border border-gray-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              className="rounded-md border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700"
+            >
+              Link athlete portal
+            </button>
+          </form>
         )}
       </div>
 
@@ -505,22 +587,24 @@ export default async function AthleteDetailPage({
 function ContactForm({
   action,
   submitLabel,
+  idPrefix,
 }: {
   action: (formData: FormData) => Promise<void>;
   submitLabel: string;
+  idPrefix: string;
 }) {
   return (
     <form action={action} className="space-y-3 px-4 pb-4 pt-3">
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label
-            htmlFor="contact-name"
+            htmlFor={`${idPrefix}-name`}
             className="mb-1 block text-xs font-medium text-gray-700"
           >
             Name <span className="text-red-500">*</span>
           </label>
           <input
-            id="contact-name"
+            id={`${idPrefix}-name`}
             name="name"
             type="text"
             required
@@ -530,13 +614,13 @@ function ContactForm({
         </div>
         <div>
           <label
-            htmlFor="contact-relationship"
+            htmlFor={`${idPrefix}-relationship`}
             className="mb-1 block text-xs font-medium text-gray-700"
           >
             Relationship <span className="text-red-500">*</span>
           </label>
           <input
-            id="contact-relationship"
+            id={`${idPrefix}-relationship`}
             name="relationship"
             type="text"
             required
@@ -547,13 +631,13 @@ function ContactForm({
         </div>
         <div>
           <label
-            htmlFor="contact-email"
+            htmlFor={`${idPrefix}-email`}
             className="mb-1 block text-xs font-medium text-gray-700"
           >
             Email
           </label>
           <input
-            id="contact-email"
+            id={`${idPrefix}-email`}
             name="contactEmail"
             type="email"
             className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-900"
@@ -561,13 +645,13 @@ function ContactForm({
         </div>
         <div>
           <label
-            htmlFor="contact-phone"
+            htmlFor={`${idPrefix}-phone`}
             className="mb-1 block text-xs font-medium text-gray-700"
           >
             Phone
           </label>
           <input
-            id="contact-phone"
+            id={`${idPrefix}-phone`}
             name="contactPhone"
             type="tel"
             maxLength={20}

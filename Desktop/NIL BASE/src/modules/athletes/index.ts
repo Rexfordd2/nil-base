@@ -11,6 +11,7 @@ export {
   updateSchoolHistoryEntry,
   addAthleteAdvisor,
   addAthleteGuardian,
+  linkAthletePortalLogin,
   addAthleteNote,
   listAthleteDocuments,
 } from "./service";

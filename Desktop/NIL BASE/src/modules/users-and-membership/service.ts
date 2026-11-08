@@ -18,6 +18,7 @@ import type {
 import type { OrgRole } from "@/lib/auth/types";
 import {
   findUserByClerkId,
+  findUserByEmail,
   findUserById,
   upsertUser,
   findMembershipByOrgAndUser,
@@ -96,6 +97,10 @@ export async function resolveUserByClerkId(
     activeOrganizationId: user.activeOrganizationId,
     createdAt: user.createdAt,
   };
+}
+
+export async function resolveUserByEmail(email: string) {
+  return findUserByEmail(email.trim());
 }
 
 export async function resolveUserById(

@@ -12,6 +12,7 @@ import { auth, currentUser } from "@clerk/nextjs/server";
 import { db } from "@/lib/database";
 import type { AuthUser } from "./types";
 import { upsertUserFromClerk } from "@/modules/users-and-membership";
+import { reconcileInvitedMemberships } from "./reconcile-clerk-memberships";
 
 export async function getCurrentUser(): Promise<AuthUser | null> {
   const { userId: clerkUserId } = await auth();
@@ -55,6 +56,11 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
       mfaEnabled: false,
     });
 
+    await reconcileInvitedMemberships({
+      clerkUserId: hydrated.clerkUserId,
+      email: hydrated.email,
+    });
+
     return {
       userId: hydrated.id,
       clerkUserId: hydrated.clerkUserId,
@@ -63,6 +69,11 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
       activeOrganizationId: hydrated.activeOrganizationId,
     };
   }
+
+  await reconcileInvitedMemberships({
+    clerkUserId: user.clerkUserId,
+    email: user.email,
+  });
 
   return {
     userId: user.id,

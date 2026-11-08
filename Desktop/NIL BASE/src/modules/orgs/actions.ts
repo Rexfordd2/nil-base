@@ -144,6 +144,27 @@ export async function inviteMemberAction(
       clerkInvitationId,
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     });
+    try {
+      const clerk = await clerkClient();
+      const existingUsers = await clerk.users.getUserList({
+        emailAddress: [parsed.data.email],
+        limit: 1,
+      });
+      const existing = existingUsers.data[0];
+      const clerkOrgId = await findOrgClerkId(orgId);
+      if (existing && clerkOrgId) {
+        await clerk.organizations.createOrganizationMembership({
+          organizationId: clerkOrgId,
+          userId: existing.id,
+          role: "org:member",
+        });
+      }
+    } catch (membershipError) {
+      logger.warn("orgs.inviteMemberAction: existing user was not added in Clerk", {
+        err: membershipError instanceof Error ? membershipError.message : String(membershipError),
+        orgId,
+      });
+    }
     return { data: invitation };
   } catch (err) {
     if (err instanceof ValidationError) {

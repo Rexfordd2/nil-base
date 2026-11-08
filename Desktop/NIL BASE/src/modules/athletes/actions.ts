@@ -9,6 +9,7 @@
  * - Calls the corresponding service function (which enforces auth/permissions).
  * - Returns ActionResult<T> matching the pattern used throughout the codebase.
  */
+import { parseCalendarDate } from "@/lib/calendar-date";
 import { ValidationError, ForbiddenError, NotFoundError } from "@/lib/errors";
 import { logger } from "@/lib/observability";
 import type { EligibilityStatus, TransferType } from "./types";
@@ -19,6 +20,7 @@ import {
   updateSchoolHistoryEntry,
   addAthleteAdvisor,
   addAthleteGuardian,
+  linkAthletePortalLogin,
   addAthleteNote,
 } from "./service";
 import type {
@@ -83,7 +85,13 @@ export async function createAthleteAction(
     const positionVal = fd(formData, "position");
     if (positionVal !== undefined) createInput.position = positionVal;
     const dobVal = fd(formData, "dateOfBirth");
-    if (dobVal !== undefined) createInput.dateOfBirth = new Date(dobVal);
+    if (dobVal !== undefined) {
+      try {
+        createInput.dateOfBirth = parseCalendarDate(dobVal);
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : "Use a real calendar date." };
+      }
+    }
     const athlete = await createAthlete(createInput);
     return { data: athlete };
   } catch (err) {
@@ -112,7 +120,15 @@ export async function updateAthleteAction(
       updateInput.position = rawPos.trim() === "" ? null : rawPos.trim();
     }
     const dobRaw = fd(formData, "dateOfBirth");
-    updateInput.dateOfBirth = dobRaw ? new Date(dobRaw) : null;
+    if (dobRaw) {
+      try {
+        updateInput.dateOfBirth = parseCalendarDate(dobRaw);
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : "Use a real calendar date." };
+      }
+    } else {
+      updateInput.dateOfBirth = null;
+    }
     const es = fd(formData, "eligibilityStatus") as EligibilityStatus | undefined;
     if (es !== undefined) updateInput.eligibilityStatus = es;
     const athlete = await updateAthlete(orgId, athleteId, updateInput);
@@ -230,6 +246,19 @@ export async function addAthleteGuardianAction(
     return { data: record };
   } catch (err) {
     return handleError<GuardianRecord>(err, "addAthleteGuardianAction");
+  }
+}
+
+export async function linkAthletePortalLoginAction(
+  orgId: string,
+  athleteId: string,
+  formData: FormData,
+): Promise<ActionResult<{ linked: true }>> {
+  try {
+    await linkAthletePortalLogin(orgId, athleteId, fd(formData, "email") ?? "");
+    return { data: { linked: true } };
+  } catch (err) {
+    return handleError<{ linked: true }>(err, "linkAthletePortalLoginAction");
   }
 }
 
