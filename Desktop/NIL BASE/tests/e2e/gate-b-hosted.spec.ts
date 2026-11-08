@@ -236,21 +236,31 @@ test("hosted athlete, guardian, and organization isolation", async ({ browser })
   });
 });
 
-test("hosted reviewer requests a revision and storage fails closed", async ({ browser }) => {
-  test.setTimeout(420_000);
+test("hosted evidence upload, revision, packet, and download", async ({ browser }) => {
+  test.setTimeout(700_000);
   const { dealUrl } = journey();
   const notePath = path.join(os.tmpdir(), "nil-hosted-note.txt");
-  fs.writeFileSync(notePath, "Fictional appearance note for hosted Gate B testing. No personal information.");
+  const note = "Fictional appearance note for hosted Gate B testing. No personal information.";
+  fs.writeFileSync(notePath, note);
   await asActor(browser, "QA ADVISOR 1", "Gate B Organization A", "ADVISOR", async (page) => {
     await page.goto(dealUrl, { waitUntil: "domcontentloaded" });
     const move = page.getByRole("button", { name: "Move to In Review" });
     if (await move.count()) await move.click();
     await expect(page.getByText("Current status: In Review")).toBeVisible();
+    await page.locator("#deal-document").setInputFiles({
+      name: "nil-hosted-note.exe",
+      mimeType: "application/octet-stream",
+      buffer: Buffer.from("MZ fictional"),
+    });
+    await page.getByRole("button", { name: "Upload document" }).click();
+    await expect(page.getByText("File type not allowed. Accepted types: PDF, Word, plain text, JPEG, PNG.")).toBeVisible();
+    await expect(page.getByText("nil-hosted-note.exe")).toHaveCount(0);
   });
   await asActor(browser, "QA REVIEWER 1", "Gate B Organization A", "REVIEWER", async (page) => {
     await page.goto(dealUrl, { waitUntil: "domcontentloaded" });
     await page.getByText("Add risk issue").click();
     await page.getByPlaceholder("e.g. MISSING_BUSINESS_PURPOSE").fill("NEED_APPEARANCE_NOTE");
+    await page.locator("select[name='severity']").selectOption("HIGH");
     await page.getByPlaceholder("What should the team do to resolve this issue?").fill(
       "Attach the fictional appearance note before the packet is generated.",
     );
@@ -259,14 +269,61 @@ test("hosted reviewer requests a revision and storage fails closed", async ({ br
   });
   await asActor(browser, "QA ADVISOR 1", "Gate B Organization A", "ADVISOR", async (page) => {
     await page.goto(dealUrl, { waitUntil: "domcontentloaded" });
+    let stalled = false;
+    await page.route("**/*neon.tech/**", async (route) => {
+      if (!stalled && route.request().method() === "PUT") {
+        stalled = true;
+        await new Promise((resolve) => setTimeout(resolve, 9_000));
+        await route.abort();
+        return;
+      }
+      await route.continue();
+    });
     await page.locator("#deal-document").setInputFiles(notePath);
     await page.getByRole("button", { name: "Upload document" }).click();
     await expect(page.getByText("The file was not stored. The deal record was not changed.")).toBeVisible({
       timeout: 20_000,
     });
+    await page.unroute("**/*neon.tech/**");
     await page.reload();
     await expect(page.getByText("nil-hosted-note.txt")).toHaveCount(0);
     await expect(page.getByText("Current status: In Review")).toBeVisible();
+    await page.locator("#deal-document").setInputFiles(notePath);
+    await page.getByRole("button", { name: "Upload document" }).click();
+    await expect(page.getByText("Document stored for this organization.")).toBeVisible();
+    await expect(page.getByText("nil-hosted-note.txt")).toBeVisible();
+  });
+  await asActor(browser, "QA REVIEWER 1", "Gate B Organization A", "REVIEWER", async (page) => {
+    await page.goto(dealUrl, { waitUntil: "domcontentloaded" });
+    await expect(page.getByText("nil-hosted-note.txt")).toBeVisible();
+    const download = page.waitForResponse(
+      (response) =>
+        response.url().includes("storage.c-15.us-east-1.aws.neon.tech") &&
+        response.request().method() === "GET",
+      { timeout: 60_000 },
+    );
+    await page.getByRole("button", { name: "Download" }).click();
+    const stored = await download;
+    expect(stored.status()).toBe(200);
+    expect(await stored.text()).toContain("Fictional appearance note");
+    await page.goto(dealUrl, { waitUntil: "domcontentloaded" });
+    await page.getByText("Resolve", { exact: true }).click();
+    await page.getByPlaceholder("Describe how this issue was resolved").fill(
+      "The fictional appearance note is attached.",
+    );
+    await page.getByRole("button", { name: "Mark resolved" }).click();
+    await expect(page.getByText("The fictional appearance note is attached.")).toBeVisible();
+  });
+  await asActor(browser, "QA ADVISOR 1", "Gate B Organization A", "ADVISOR", async (page) => {
+    await page.goto(`${dealUrl}/packet`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Generate packet" }).click();
+    await expect(page.getByRole("heading", { name: /Version 1/ })).toBeVisible();
+    await expect(page.getByText("1 document included")).toBeVisible();
+  });
+  await asActor(browser, "QA OWNER 2", "Gate B Organization B", "OWNER", async (page) => {
+    const response = await page.goto(dealUrl, { waitUntil: "domcontentloaded" });
+    expect(response?.status()).toBe(404);
+    await expect(page.getByText("nil-hosted-note.txt")).toHaveCount(0);
   });
 });
 
