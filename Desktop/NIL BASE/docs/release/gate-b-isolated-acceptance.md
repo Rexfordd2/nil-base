@@ -2,107 +2,65 @@
 
 Date: 2026-11-07
 
-Candidate branch: `cursor/gate-b-authenticated-20261107`
+Deployed application SHA: `bd285c6258b7441ec6326c08a41f1e6469ea417a`
 
-Public production remains deployment `dpl_DmSrtuWFqL47eeXcRVd7ZoZDHe7i` on `https://nilbase.io`. This packet does not authorize a production cutover, a production migration, or a production Clerk change.
+This packet does not authorize a production cutover.
 
 ## Scoreboard
 
 | Check | Result |
 | --- | --- |
-| Source committed and pushed | Recorded with the commit that adds this packet |
-| Storage outage regression | Pass |
-| Hosted QA PostgreSQL | Blocked |
-| Hosted private storage | Blocked |
-| Clerk development auth | Pass locally. Hosted preview sign-in is blocked until the preview can reach an isolated database |
-| Athlete and guardian journey | Pass on the isolated local database. Not rebuilt in this pass |
-| Professional deal journey | Pass on the isolated local database. Not rebuilt in this pass |
-| Hosted authenticated Playwright | 0 passed / 0 failed / blocked |
-| Two-organization isolation | Pass on the isolated local database |
+| Source SHA | `bd285c6258b7441ec6326c08a41f1e6469ea417a` on `cursor/gate-b-authenticated-20261107` |
+| Preview | `dpl_F7Ap1s5UqtTMSE7LZ56rzFTiSv5D` at `https://nil-base-h2b2j8fa7-athleteledger.vercel.app` |
+| Neon connection | Pass. Pooled TLS connection to `nil_base_gate_b` on project `lingering-snow-20401402`, branch `qa` |
+| Six QA migrations | Pass |
+| PostgreSQL persistence | Pass. Insert, read, update, rollback, and reconnect on the Neon QA database |
+| Clerk development auth | Pass on the protected Preview |
+| Athlete and guardian journey | Pass on the hosted Preview |
+| Professional deal journey | Deal, review request, and failed-closed upload passed. Packet and download are blocked without private storage |
+| Private storage | Blocked. Cloudflare R2 is not enabled on the authorized account |
+| Document outage recovery | Pass. An upload with no reachable bucket stopped and left no document row |
+| Two-organization isolation | Pass on the hosted Preview |
+| Hosted Playwright | 4 passed, 0 failed, 0 blocked after the mobile locator correction |
 | Railway backup | Owner action |
-| Sanitized restore | Blocked |
-| Migration rehearsal | Pass on an empty isolated database only. Blocked on a production-shaped copy |
-| Public demo | Preserved |
+| Sanitized migration rehearsal | Blocked until a production backup exists |
+| Public demo | Preserved on `dpl_DmSrtuWFqL47eeXcRVd7ZoZDHe7i` |
 | Gate B | No-go |
 
-## Storage outage regression
+## What was verified
 
-A signed upload used to wait indefinitely when object storage accepted the connection and never answered. The pending document row then stayed unresolved.
+The Preview `DATABASE_URL` is the dedicated Neon database `nil_base_gate_b`, user `nil_base_qa_owner`, host `ep-gentle-sound-bb6729ge-pooler.c-15.us-east-1.aws.neon.tech`, with `sslmode=require`. It is not the Railway production host. Production `DATABASE_URL` was not changed.
 
-The upload now stops after 8 seconds. A direct run of that helper against a server that accepts and never answers failed with `TimeoutError` at 8,067 ms. A refused connection fails in under 1.5 seconds. In both cases the caller abandons the pending row.
+Migrations were applied with the direct Neon connection. The running Preview uses the pooled connection. `prisma migrate deploy` recorded all six migrations, including `20261107181500_family_pathway_and_clearance`. A second status check showed nothing pending. A transaction that inserted a deal and then threw left no row. A saved date of birth `2010-04-12` was read back as that calendar day. Organization B could not read Organization A's deal by id.
 
-PostgreSQL coverage on local `alumni_network_test` confirmed:
+`GET /api/health` on the Preview returned `{"status":"ok","db":"up"}`. `DEMO_MODE` is not set on Preview. The deployment target is not production.
 
-- The uploader can abandon a pending row.
-- A second abandon of the same row is a no-op and writes one audit event, `document.upload.abandoned`.
-- Another user cannot abandon that row.
-- A pending row older than 15 minutes is removed when the same user requests the next upload.
-- The deal status is unchanged.
+Hosted Playwright signed in through Clerk development tickets and completed:
 
-The user-facing message is: "The file was not stored. The deal record was not changed."
+- Organization A owner created Casey Lane and the deal Fieldnote camp appearance.
+- The profile shows Apr 12, 2010.
+- The athlete opened the portal. The authorized guardian opened only that athlete. An unauthorized guardian was denied. Organization B received 404.
+- The advisor moved the deal to In Review. The reviewer added `NEED_APPEARANCE_NOTE`.
+- The upload attempt reported that the file was not stored and the deal status stayed In Review.
+- A phone-sized viewport and keyboard focus reached the deal heading.
 
-Stopping the local MinIO container made its health check fail. The container was started again and returned HTTP 200. No genuine athlete file was used.
+The one failed hosted assertion was a locator that matched the deal title three times. The corrected heading check passed on the same deployment.
 
-## Local journeys already accepted
+## Still blocked
 
-These were proven against `nil_base_gate_b` and were not rebuilt here.
+Cloudflare account `f484fa199f4b19ae0aa2fe29f35c6e34` is signed in, but R2 is not enabled. `wrangler r2 bucket list` returned code 10042. No bucket was created. The Preview has inert storage settings so the app can boot. They do not point at a real bucket.
 
-- Organization A created athlete Casey Lane and a proposed deal.
-- The date entered as 2010-04-12 displays as Apr 12, 2010.
-- The authenticated athlete opened that record. The authorized guardian opened only that athlete. An unauthorized guardian was denied. Organization B received 404 for Organization A's record.
-- An advisor stored a fictional text note, a reviewer requested and later resolved a revision, and the application generated packet version 1.
-- The authorized download contained the fictional note. An `.exe` upload was rejected.
-- Records remained after sign-out and sign-in.
+Railway CLI is not authenticated. The public Railway address was not retried. No production backup or sanitized restore exists. The empty-database migration is the only rehearsal. Do not run `prisma migrate reset` on production.
 
-## Hosted QA PostgreSQL
+## Founder actions
 
-Blocked. No dedicated NIL Base QA database is available.
-
-Vercel Preview and Production both have `DATABASE_URL` aimed at the same Railway private host, `postgres.railway.internal:5432`, database `railway`. That is the production binding. It was not used for QA writes, and the Preview value was not changed.
-
-There is no Neon credential in this environment. Athlete Houze and Athlete Ledger databases were not opened.
-
-A new Railway Postgres service is billable. Railway's published rates are $10 per GB of RAM per month, $20 per vCPU per month, and $0.15 per GB of volume per month, on top of the workspace plan. A small always-on database is several dollars per month and can exceed the plan's included credit. It was not created.
-
-The lowest-cost isolated database is a Neon Free project: $0 per month, with 100 CU-hours, 1 GB of storage, and scale-to-zero. Neon documents that the Free plan does not require a credit card. It was not created because this environment has no Neon account access.
-
-Founder action: in the Neon dashboard, create one Free project named `nil-base-gate-b`, with its own role and database, and add only that connection string to the Vercel project `athleteledger/nil-base`, Preview environment. Do not copy the Railway production URL into Preview.
-
-## Hosted private storage
-
-Blocked. The Vercel project has no `S3_BUCKET`, `S3_ENDPOINT`, or storage key in Preview or Production. The local MinIO bucket is not reachable from Vercel.
-
-Cloudflare R2 is private by default. Its published free allowance is 10 GB-month, 1 million Class A operations, and 10 million Class B operations per month, with no egress fee. A synthetic QA bucket fits inside that allowance. No R2 account is authorized in this environment, so no bucket was created. Railway object storage is $0.015 per GB-month and was not created.
-
-Founder action: in Cloudflare R2, create a private bucket `nil-base-gate-b` with public access left off, create a token limited to that bucket, and add `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` to Vercel Preview only.
-
-## Railway production backup
-
-Owner action. The public Railway address previously returned `ECONNRESET`. It was not retried. The private host `postgres.railway.internal` is not reachable from this machine, and the Railway CLI is not installed or authenticated here.
-
-No backup was taken. No production schema change was made. No production credential was printed. `prisma migrate reset` was not run.
-
-Founder action: in the Railway dashboard, open the production Postgres service and create a provider backup, or run a read-only export from a shell inside that Railway private network. Restore it only into a new isolated database, remove personal information there, and then the existing six migrations can be rehearsed on that copy.
-
-## Migration rehearsal
-
-The six existing migrations were previously applied to empty `nil_base_gate_b`. A second apply reported nothing pending. That is the only rehearsal. It does not prove existing production rows, deal statuses, or audit history survive.
-
-Rollback of the application deployment does not undo a schema migration. Forward recovery is a restore from the Railway backup taken before any production migrate. Do not run `prisma migrate reset` on production.
-
-## Production authentication still required later
-
-- Keep development Clerk instance `ins_3BQ3Xx6bpaBFuyHE3viUNmFNoEV` on local and Preview testing only.
-- Add the Preview host as a development redirect before hosted sign-in.
-- Do not place production Clerk keys on `nilbase.io` under this packet.
-- Preview deployment `dpl_CH7dyS8wHvvTHUTrHdNwatX5ApPo` remains the earlier protected build from `a5ab9e0`. It is not this candidate, and it is not aliased to `nilbase.io`.
+1. In the Cloudflare dashboard, enable R2, create a private bucket named `nil-base-gate-b` with public access left off, and add a token limited to that bucket to the Vercel project `athleteledger/nil-base`, Preview only. The published allowance is $0 within 10 GB per month.
+2. In the Railway dashboard, open the production Postgres service and create a provider backup, or run a read-only export from inside Railway's private network. Restore it only into a new isolated database and remove personal information before any migration rehearsal.
 
 ## Recovery
 
-- Application: redeploy `dpl_DmSrtuWFqL47eeXcRVd7ZoZDHe7i` or the current public demo commit. That does not reverse database migrations.
-- Database: restore the Railway backup into a new database, confirm organization isolation and deal statuses, then point the application at the restored database.
-- Documents: a pending upload that never lands is abandoned by the uploader or expires after 15 minutes. Confirmed objects stay in the private bucket until an authorized delete.
+- Application: redeploy `dpl_DmSrtuWFqL47eeXcRVd7ZoZDHe7i`. That does not reverse schema changes.
+- QA database: it is the Neon branch `qa` on project `lingering-snow-20401402`. It is not production.
+- Production database: restore the Railway backup into a new database, then point the application at it. Application rollback does not undo migrations.
 
-## Explicit approval still required
-
-Do not merge this branch to production, apply production migrations, activate production Clerk, or change `nilbase.io` from this packet.
+Do not merge this branch to production, activate production Clerk, or change `nilbase.io` from this packet.
