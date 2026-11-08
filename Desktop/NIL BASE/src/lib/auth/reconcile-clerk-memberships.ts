@@ -1,24 +1,19 @@
 import { clerkClient } from "@clerk/nextjs/server";
 import { mapClerkRole } from "@/modules/clerk-webhooks/process-event";
+import { syncOrgFromClerkWebhook } from "@/modules/orgs";
 import { syncMembershipFromClerkWebhook } from "@/modules/users-and-membership";
-import { db } from "@/lib/database";
 import { logger } from "@/lib/observability";
 
 /**
- * Apply a pending local invitation when Clerk already shows the user as a
- * member. This covers local development, where the Clerk webhook cannot reach
- * the machine. The invitation still chooses the role. A Clerk membership
- * without an invitation stays at the mapped Clerk role.
+ * Copy the user's existing Clerk organizations into this database.
+ * A fresh hosted database has not received the original webhooks.
+ * A pending local invitation still chooses the role. Otherwise the mapped
+ * Clerk role is stored.
  */
 export async function reconcileInvitedMemberships(user: {
   clerkUserId: string;
   email: string;
 }): Promise<void> {
-  const pending = await db.orgInvitation.count({
-    where: { email: user.email, status: "PENDING" },
-  });
-  if (pending === 0) return;
-
   try {
     const clerk = await clerkClient();
     const memberships = await clerk.users.getOrganizationMembershipList({
@@ -28,7 +23,9 @@ export async function reconcileInvitedMemberships(user: {
     for (const membership of memberships.data) {
       const role = mapClerkRole(membership.role);
       const clerkOrgId = membership.organization.id;
-      if (!role || !clerkOrgId) continue;
+      const name = membership.organization.name;
+      if (!role || !clerkOrgId || !name) continue;
+      await syncOrgFromClerkWebhook({ clerkOrgId, name });
       await syncMembershipFromClerkWebhook({
         clerkOrgId,
         clerkUserId: user.clerkUserId,
