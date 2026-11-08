@@ -188,6 +188,9 @@ export async function syncMembershipFromClerkWebhook(
   if (pendingInvitation) {
     resolvedRole = pendingInvitation.role as OrgRole;
     await markInvitationAccepted(pendingInvitation.id);
+  } else {
+    const existing = await findMembershipByOrgAndUser(org.id, user.id);
+    if (existing) resolvedRole = existing.role as OrgRole;
   }
 
   const membership = await upsertMembership({
