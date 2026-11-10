@@ -16,8 +16,8 @@ This packet does not authorize a production cutover.
 | Professional deal and packet | Pass on the hosted Preview |
 | Guardian and organization isolation | Pass |
 | Hosted Playwright | 4 passed, 0 failed |
-| Railway backup | Owner action |
-| Sanitized migration rehearsal | Blocked until a production backup exists |
+| Railway backup | Blocked. See `docs/release/gate-b-cutover-packet.md` |
+| Sanitized migration rehearsal | Blocked. Production rows were not exported |
 | Public demo | Preserved on `dpl_DmSrtuWFqL47eeXcRVd7ZoZDHe7i` |
 | Gate B cutover | No-go |
 
@@ -51,7 +51,7 @@ Railway CLI is not authenticated. No production backup or sanitized restore exis
 
 ## Founder action
 
-In the Railway dashboard, open the NIL Base production Postgres service and create a provider backup. Restore it only into a new isolated database, remove personal information, and then the six migrations can be rehearsed. Production Clerk, production storage, and a production migration remain separate approvals.
+The release-safety steps, backup limits, and GO requirements are in `docs/release/gate-b-cutover-packet.md`. Do not use Railway's volume Restore action. It stages a replacement of the live database volume.
 
 ## Recovery
 
