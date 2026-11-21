@@ -32,4 +32,7 @@ export default defineConfig({
       "@/worker": resolve(__dirname, "./worker"),
     },
   },
+  esbuild: {
+    jsx: "automatic",
+  },
 });
