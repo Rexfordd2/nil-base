@@ -1,4 +1,5 @@
-import Link from "next/link";
+import { AthleteHouzeReturnBar } from "@/components/athlete-houze-return-bar";
+import { PrivateBetaLink } from "@/components/private-beta-link";
 
 export const metadata = {
   title: "How It Works | NIL Base",
@@ -15,28 +16,29 @@ const steps = [
 
 export default function HowItWorksPage() {
   return (
-    <main className="mx-auto max-w-5xl space-y-8 px-4 py-12 sm:px-6">
-      <section className="nb-panel p-6">
-        <p className="nb-kicker">How It Works</p>
-        <h1 className="mt-1 text-3xl font-semibold text-slate-100">From chaos to cleared</h1>
-        <p className="mt-3 max-w-3xl text-sm text-slate-300">
-          NIL Base gives operators one workflow layer for intake, risk handling, revisions, and
-          auditable decisions.
-        </p>
-      </section>
+    <>
+      <AthleteHouzeReturnBar />
+      <main className="mx-auto max-w-5xl space-y-8 px-4 py-12 sm:px-6">
+        <section className="nb-panel p-6">
+          <p className="nb-kicker">How It Works</p>
+          <h1 className="mt-1 text-3xl font-semibold text-slate-100">From chaos to cleared</h1>
+          <p className="mt-3 max-w-3xl text-sm text-slate-300">
+            NIL Base gives operators one workflow layer for intake, risk handling, revisions, and
+            auditable decisions.
+          </p>
+        </section>
 
-      <ol className="grid gap-3 md:grid-cols-2">
-        {steps.map((step, index) => (
-          <li key={step} className="nb-panel p-5">
-            <p className="nb-kicker">Step {index + 1}</p>
-            <p className="mt-2 text-sm text-slate-200">{step}</p>
-          </li>
-        ))}
-      </ol>
+        <ol className="grid gap-3 md:grid-cols-2">
+          {steps.map((step, index) => (
+            <li key={step} className="nb-panel p-5">
+              <p className="nb-kicker">Step {index + 1}</p>
+              <p className="mt-2 text-sm text-slate-200">{step}</p>
+            </li>
+          ))}
+        </ol>
 
-      <Link href="/book-demo" className="inline-flex rounded-md bg-blue-500 px-4 py-2 text-sm font-semibold text-white">
-        Book a demo
-      </Link>
-    </main>
+        <PrivateBetaLink liveLabel="Book a demo" className="inline-flex rounded-md bg-blue-500 px-4 py-2 text-sm font-semibold text-white" />
+      </main>
+    </>
   );
 }
